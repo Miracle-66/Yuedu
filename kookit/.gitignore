@@ -1,0 +1,15 @@
+node_modules
+build
+dist
+docs
+/.vscode
+/.claude
+/.superpowers
+/.playwright-mcp
+
+# UMD 样张：由 yarn samples:umd 生成，不入库
+/test/fixtures/umd/
+
+# 测试/样张脚本的临时打包产物
+/*.test.cjs
+/.umd-samples.cjs

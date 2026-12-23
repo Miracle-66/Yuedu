@@ -1,0 +1,870 @@
+package io.legado.core.help
+
+import cn.hutool.core.codec.Base64
+import cn.hutool.core.util.HexUtil
+import com.script.rhino.rhinoContext
+import com.script.rhino.rhinoContextOrNull
+import io.legado.core.constant.AppConst
+import io.legado.core.constant.AppConst.dateFormat
+import io.legado.core.constant.AppLog
+import io.legado.core.constant.AppPattern
+import io.legado.core.data.entities.BaseSource
+import io.legado.core.exception.NoStackTraceException
+import io.legado.core.help.config.AppConfig
+import io.legado.core.help.http.CookieManager.cookieJarHeader
+import io.legado.core.help.http.CookieStore
+import io.legado.core.help.http.SSLHelper
+import io.legado.core.help.http.StrResponse
+import io.legado.core.model.Debug
+import io.legado.core.model.analyzeRule.AnalyzeUrl
+import io.legado.core.model.analyzeRule.QueryTTF
+import io.legado.core.utils.createFileReplace
+import io.legado.core.utils.EncoderUtils
+import io.legado.core.utils.FileUtils
+import io.legado.core.utils.GSON
+import io.legado.core.utils.HtmlFormatter
+import io.legado.core.utils.JsURL
+import io.legado.core.utils.MD5Utils
+import io.legado.core.utils.StringUtils
+import io.legado.core.utils.UrlUtil
+import io.legado.core.utils.fromJsonObject
+import io.legado.core.utils.isAbsUrl
+import io.legado.core.utils.isMainThread
+import io.legado.core.utils.stackTraceStr
+import io.legado.core.utils.mapAsync
+import io.legado.core.utils.toStringArray
+import kotlinx.coroutines.Dispatchers.IO
+import kotlinx.coroutines.flow.asFlow
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.runBlocking
+import okio.use
+import org.jsoup.Connection
+import org.jsoup.Jsoup
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.net.URLEncoder
+import java.nio.charset.Charset
+import java.security.MessageDigest
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.SimpleTimeZone
+import java.util.UUID
+import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
+import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.EmptyCoroutineContext
+
+/**
+ * js扩展类, 在js中通过java变量调用
+ * 添加方法，请更新文档/legado/app/src/main/assets/help/JsHelp.md
+ * 所有对于文件的读写删操作都是相对路径,只能操作阅读缓存内的文件
+ * /android/data/{package}/cache/...
+ */
+@Suppress("unused")
+interface JsExtensions : JsEncodeUtils {
+
+    fun getSource(): BaseSource?
+    fun getTag(): String?
+
+    private val context: CoroutineContext
+        get() = rhinoContextOrNull?.coroutineContext ?: EmptyCoroutineContext
+
+    /**
+     * 访问网络,返回String
+     */
+    fun ajax(url: Any): String? {
+        return ajax(url, null)
+    }
+
+    fun ajax(url: Any, callTimeout: Long?): String? {
+        val urlStr = if (url is List<*>) {
+            url.firstOrNull().toString()
+        } else {
+            url.toString()
+        }
+        val analyzeUrl = AnalyzeUrl(urlStr, source = getSource(), callTimeout = callTimeout, coroutineContext = context)
+        return kotlin.runCatching {
+            analyzeUrl.getStrResponse().body
+        }.onFailure {
+            rhinoContextOrNull?.ensureActive()
+            AppLog.put("ajax(${urlStr}) error\n${it.localizedMessage}", it)
+        }.getOrElse {
+            it.stackTraceStr
+        }
+    }
+
+    /**
+     * 并发访问网络
+     */
+    fun ajaxAll(urlList: Array<String>): Array<StrResponse> {
+        return ajaxAll(urlList, false)
+    }
+    fun ajaxAll(urlList: Array<String>, skipRateLimit: Boolean): Array<StrResponse> {
+        return runBlocking(context) {
+            urlList.asFlow().mapAsync(AppConfig.threadCount) { url ->
+                val analyzeUrl = AnalyzeUrl(
+                    url,
+                    source = getSource(),
+                    coroutineContext = coroutineContext
+                )
+                analyzeUrl.getStrResponseAwait(skipRateLimit = skipRateLimit)
+            }.flowOn(IO).toList().toTypedArray()
+        }
+    }
+
+    /**
+     * 并发测试网络
+     */
+    fun ajaxTestAll(urlList: Array<String>, timeout: Int): Array<StrResponse> {
+        return ajaxTestAll(urlList, timeout, false)
+    }
+    fun ajaxTestAll(urlList: Array<String>, timeout: Int, skipRateLimit: Boolean): Array<StrResponse> {
+        return runBlocking(context) {
+            urlList.asFlow().mapAsync(AppConfig.threadCount) { url ->
+                val analyzeUrl = AnalyzeUrl(
+                    url,
+                    source = getSource(),
+                    coroutineContext = coroutineContext,
+                    callTimeout = timeout.toLong()
+                )
+                analyzeUrl.getStrResponseAwait(isTest = true, skipRateLimit = skipRateLimit)
+            }.flowOn(IO).toList().toTypedArray()
+        }
+    }
+
+
+    /**
+     * 访问网络,返回Response<String>
+     */
+    fun connect(urlStr: String): StrResponse {
+        val analyzeUrl = AnalyzeUrl(
+            urlStr,
+            source = getSource(),
+            coroutineContext = context
+        )
+        return kotlin.runCatching {
+            analyzeUrl.getStrResponse()
+        }.onFailure {
+            rhinoContextOrNull?.ensureActive()
+            AppLog.put("connect(${urlStr}) error\n${it.localizedMessage}", it)
+        }.getOrElse {
+            StrResponse(analyzeUrl.url, it.stackTraceStr)
+        }
+    }
+
+    fun connect(urlStr: String, header: String?): StrResponse {
+        return connect(urlStr, header, null)
+    }
+
+    fun connect(urlStr: String, header: String?, callTimeout: Long?): StrResponse {
+        val headerMap = GSON.fromJsonObject<Map<String, String>>(header).getOrNull()
+        val analyzeUrl = AnalyzeUrl(
+            urlStr,
+            headerMapF = headerMap,
+            source = getSource(),
+            callTimeout = callTimeout,
+            coroutineContext = context
+        )
+        return kotlin.runCatching {
+            analyzeUrl.getStrResponse()
+        }.onFailure {
+            rhinoContextOrNull?.ensureActive()
+            AppLog.put("connect($urlStr,$header) error\n${it.localizedMessage}", it)
+        }.getOrElse {
+            StrResponse(analyzeUrl.url, it.stackTraceStr)
+        }
+    }
+
+    fun webView(html: String?, url: String?, js: String?): String? {
+        return null
+    }
+
+    /**
+     * 使用webView访问网络
+     * @param html 直接用webView载入的html, 如果html为空直接访问url
+     * @param url html内如果有相对路径的资源不传入url访问不了
+     * @param js 用来取返回值的js语句, 没有就返回整个源代码
+     * @param cacheFirst 优先使用缓存,为true能提高访问速度
+     * @return 返回js获取的内容
+     */
+    fun webView(html: String?, url: String?, js: String?, cacheFirst: Boolean): String? {
+        return null
+    }
+
+    fun webViewGetSource(html: String?, url: String?, js: String?, sourceRegex: String): String? {
+        throw UnsupportedOperationException("WebView not available on JVM")
+    }
+    fun webViewGetSource(html: String?, url: String?, js: String?, sourceRegex: String, cacheFirst: Boolean): String? {
+        throw UnsupportedOperationException("WebView not available on JVM")
+    }
+
+    /**
+     * 使用webView获取资源url
+     */
+    fun webViewGetSource(
+        html: String?,
+        url: String?,
+        js: String?,
+        sourceRegex: String,
+        cacheFirst: Boolean,
+        delayTime:Long
+    ): String? {
+        throw UnsupportedOperationException("WebView not available on JVM")
+    }
+
+    fun webViewGetOverrideUrl(html: String?, url: String?, js: String?, overrideUrlRegex: String): String? {
+        throw UnsupportedOperationException("WebView not available on JVM")
+    }
+    fun webViewGetOverrideUrl(html: String?, url: String?, js: String?, overrideUrlRegex: String, cacheFirst: Boolean): String? {
+        throw UnsupportedOperationException("WebView not available on JVM")
+    }
+
+    /**
+     * 使用webView获取跳转url
+     */
+    fun webViewGetOverrideUrl(
+        html: String?,
+        url: String?,
+        js: String?,
+        overrideUrlRegex: String,
+        cacheFirst: Boolean,
+        delayTime:Long
+    ): String? {
+        throw UnsupportedOperationException("WebView not available on JVM")
+    }
+
+    fun openVideoPlayer(url: String, title: String) {
+    }
+
+    /**
+     * 打开内置视频播放器
+     * @param url 视频播放链接
+     * @param title 视频的标题
+     * @param isFloat 是否悬浮窗打开
+     */
+    fun openVideoPlayer(url: String, title: String, isFloat: Boolean) {
+    }
+
+    /**
+     * 使用内置浏览器打开链接，手动验证网站防爬
+     * @param url 要打开的链接
+     * @param title 浏览器页面的标题
+     */
+    fun startBrowser(url: String, title: String) {
+        startBrowser(url, title, null)
+    }
+
+    fun startBrowser(url: String, title: String, html: String?) {
+        throw UnsupportedOperationException("Browser verification not supported on JVM")
+    }
+
+    /**
+     * 使用内置浏览器打开链接，并等待网页结果
+     */
+    fun startBrowserAwait(url: String, title: String): StrResponse {
+        return startBrowserAwait(url, title, true, null)
+    }
+
+    fun startBrowserAwait(url: String, title: String, refetchAfterSuccess: Boolean): StrResponse {
+        return startBrowserAwait(url, title, refetchAfterSuccess, null)
+    }
+
+    fun startBrowserAwait(url: String, title: String, refetchAfterSuccess: Boolean, html: String?): StrResponse {
+        throw UnsupportedOperationException("Browser verification not supported on JVM")
+    }
+
+    fun getVerificationCode(imageUrl: String): String {
+        throw UnsupportedOperationException("Verification code dialog not supported on JVM")
+    }
+
+    fun importScript(path: String): String {
+        val result = when {
+            path.startsWith("http") -> cacheFile(path)
+            else -> readTxtFile(path)
+        }
+        if (result.isBlank()) throw NoStackTraceException("$path 内容获取失败或者为空")
+        return result
+    }
+
+    fun cacheFile(urlStr: String): String {
+        return cacheFile(urlStr, 0)
+    }
+
+    fun cacheFile(urlStr: String, saveTime: Int): String {
+        val key = MD5Utils.md5Encode16(urlStr)
+        val cachePath = CacheManager.get(key)
+        return if (
+            cachePath.isNullOrBlank() ||
+            !getFile(cachePath).exists()
+        ) {
+            val path = downloadFile(urlStr)
+            log("首次下载 $urlStr >> $path")
+            CacheManager.put(key, path, saveTime)
+            readTxtFile(path)
+        } else {
+            readTxtFile(cachePath)
+        }
+    }
+
+    /**
+     *js实现读取cookie
+     */
+        fun getCookie(tag: String): String {
+        return getCookie(tag, null)
+    }
+
+        fun getCookie(tag: String, key: String?): String {
+        return if (key != null) {
+            CookieStore.getKey(tag, key)
+        } else {
+            CookieStore.getCookie(tag)
+        }
+    }
+
+    /**
+     * 下载文件
+     * @param url 下载地址:可带参数type
+     * @return 下载的文件相对路径
+     */
+        fun downloadFile(url: String): String {
+        rhinoContextOrNull?.ensureActive()
+        val analyzeUrl = AnalyzeUrl(url, source = getSource(), coroutineContext = context)
+        val type = analyzeUrl.type ?: UrlUtil.getSuffix(url)
+        val path = FileUtils.getPath(
+            File(FileUtils.getCachePath()),
+            "${MD5Utils.md5Encode16(url)}.${type}"
+        )
+        val file = File(path)
+        file.delete()
+        analyzeUrl.getInputStream().use { iStream ->
+            file.createFileReplace()
+            try {
+                file.outputStream().buffered().use { oStream ->
+                    iStream.copyTo(oStream)
+                }
+            } catch (e: Throwable) {
+                file.delete()
+                throw e
+            }
+        }
+        return path.substring(FileUtils.getCachePath().length)
+    }
+
+
+    /**
+     * 实现16进制字符串转文件
+     * @param content 需要转成文件的16进制字符串
+     * @param url 通过url里的参数来判断文件类型
+     * @return 相对路径
+     */
+    @Deprecated(
+        "Deprecated",
+        ReplaceWith("downloadFile(url)")
+    )
+        fun downloadFile(content: String, url: String): String {
+        rhinoContextOrNull?.ensureActive()
+        val type = AnalyzeUrl(url, source = getSource(), coroutineContext = context).type
+            ?: return ""
+        val path = FileUtils.getPath(
+            FileUtils.createFolderIfNotExist(FileUtils.getCachePath()),
+            "${MD5Utils.md5Encode16(url)}.${type}"
+        )
+        val file = File(path)
+        file.createFileReplace()
+        HexUtil.decodeHex(content).let {
+            if (it.isNotEmpty()) {
+                file.writeBytes(it)
+            }
+        }
+        return path.substring(FileUtils.getCachePath().length)
+    }
+
+    /**
+     * js实现重定向拦截,网络访问get
+     */
+    fun get(urlStr: String, headers: Map<String, String>): Connection.Response {
+        return get(urlStr, headers, null)
+    }
+
+    fun get(urlStr: String, headers: Map<String, String>, timeout: Int?): Connection.Response {
+        val requestHeaders = if (getSource()?.enabledCookieJar == true) {
+            headers.toMutableMap().apply { put(cookieJarHeader, "1") }
+        } else headers
+        val rateLimiter = ConcurrentRateLimiter(getSource())
+        val response = rateLimiter.withLimitBlocking {
+            rhinoContextOrNull?.ensureActive()
+            Jsoup.connect(urlStr)
+                .sslSocketFactory(SSLHelper.unsafeSSLSocketFactory)
+                .timeout(timeout ?: 30000)
+                .ignoreContentType(true)
+                .followRedirects(false)
+                .headers(requestHeaders)
+                .method(Connection.Method.GET)
+                .execute()
+        }
+        return response
+    }
+
+    /**
+     * js实现重定向拦截,网络访问head,不返回Response Body更省流量
+     */
+    fun head(urlStr: String, headers: Map<String, String>): Connection.Response {
+        return head(urlStr, headers, null)
+    }
+
+    fun head(urlStr: String, headers: Map<String, String>, timeout: Int?): Connection.Response {
+        val requestHeaders = if (getSource()?.enabledCookieJar == true) {
+            headers.toMutableMap().apply { put(cookieJarHeader, "1") }
+        } else headers
+        val rateLimiter = ConcurrentRateLimiter(getSource())
+        val response = rateLimiter.withLimitBlocking {
+            rhinoContextOrNull?.ensureActive()
+            Jsoup.connect(urlStr)
+                .sslSocketFactory(SSLHelper.unsafeSSLSocketFactory)
+                .timeout(timeout ?: 30000)
+                .ignoreContentType(true)
+                .followRedirects(false)
+                .headers(requestHeaders)
+                .method(Connection.Method.HEAD)
+                .execute()
+        }
+        return response
+    }
+
+    /**
+     * 网络访问post
+     */
+    fun post(urlStr: String, body: String, headers: Map<String, String>): Connection.Response {
+        return post(urlStr, body, headers, null)
+    }
+
+    fun post(urlStr: String, body: String, headers: Map<String, String>, timeout: Int?): Connection.Response {
+        val requestHeaders = if (getSource()?.enabledCookieJar == true) {
+            headers.toMutableMap().apply { put(cookieJarHeader, "1") }
+        } else headers
+        val rateLimiter = ConcurrentRateLimiter(getSource())
+        val response = rateLimiter.withLimitBlocking {
+            rhinoContextOrNull?.ensureActive()
+            Jsoup.connect(urlStr)
+                .sslSocketFactory(SSLHelper.unsafeSSLSocketFactory)
+                .timeout(timeout ?: 30000)
+                .ignoreContentType(true)
+                .followRedirects(false)
+                .requestBody(body)
+                .headers(requestHeaders)
+                .method(Connection.Method.POST)
+                .execute()
+        }
+        return response
+    }
+
+    /* Str转ByteArray */
+    fun strToBytes(str: String): ByteArray {
+        return str.toByteArray(charset("UTF-8"))
+    }
+
+    fun strToBytes(str: String, charset: String): ByteArray {
+        return str.toByteArray(charset(charset))
+    }
+
+    /* ByteArray转Str */
+    fun bytesToStr(bytes: ByteArray): String {
+        return String(bytes, charset("UTF-8"))
+    }
+
+    fun bytesToStr(bytes: ByteArray, charset: String): String {
+        return String(bytes, charset(charset))
+    }
+
+    /**
+     * js实现base64解码,不能删
+     */
+        fun base64Decode(str: String?): String {
+        return Base64.decodeStr(str)
+    }
+
+        fun base64Decode(str: String?, charset: String): String {
+        return Base64.decodeStr(str, charset(charset))
+    }
+
+        fun base64Decode(str: String, flags: Int): String {
+        return EncoderUtils.base64Decode(str, flags)
+    }
+
+    fun base64DecodeToByteArray(str: String?): ByteArray? {
+        if (str.isNullOrBlank()) {
+            return null
+        }
+        return EncoderUtils.base64DecodeToByteArray(str, 0)
+    }
+
+    fun base64DecodeToByteArray(str: String?, flags: Int): ByteArray? {
+        if (str.isNullOrBlank()) {
+            return null
+        }
+        return EncoderUtils.base64DecodeToByteArray(str, flags)
+    }
+
+        fun base64Encode(str: String): String? {
+        return EncoderUtils.base64Encode(str, 2)
+    }
+
+        fun base64Encode(str: String, flags: Int): String? {
+        return EncoderUtils.base64Encode(str, flags)
+    }
+
+    /* HexString 解码为字节数组 */
+    fun hexDecodeToByteArray(hex: String): ByteArray? {
+        return HexUtil.decodeHex(hex)
+    }
+
+    /* hexString 解码为utf8String*/
+        fun hexDecodeToString(hex: String): String? {
+        return HexUtil.decodeHexStr(hex)
+    }
+
+    /* utf8 编码为hexString */
+        fun hexEncodeToString(utf8: String): String? {
+        return HexUtil.encodeHexStr(utf8)
+    }
+
+    /**
+     * 格式化时间
+     */
+        fun timeFormatUTC(time: Long, format: String, sh: Int): String? {
+        val utc = SimpleTimeZone(sh, "UTC")
+        return SimpleDateFormat(format, Locale.getDefault()).run {
+            timeZone = utc
+            format(Date(time))
+        }
+    }
+
+    /**
+     * 时间格式化
+     */
+        fun timeFormat(time: Long): String {
+        return dateFormat.format(Date(time))
+    }
+
+        fun encodeURI(str: String): String {
+        return try {
+            URLEncoder.encode(str, "UTF-8")
+        } catch (e: Exception) {
+            ""
+        }
+    }
+
+        fun encodeURI(str: String, enc: String): String {
+        return try {
+            URLEncoder.encode(str, enc)
+        } catch (e: Exception) {
+            ""
+        }
+    }
+
+        fun htmlFormat(str: String): String {
+        return HtmlFormatter.formatKeepImg(str)
+    }
+
+    fun t2s(text: String): String = text
+
+    fun s2t(text: String): String = text
+
+    fun getWebViewUA(): String = AppConfig.userAgent
+
+//****************文件操作******************//
+
+    fun getFile(path: String): File {
+        val file = File(FileUtils.getCachePath(), path)
+        file.parentFile?.mkdirs()
+        return file
+    }
+
+    fun readFile(path: String): ByteArray? {
+        val file = getFile(path)
+        if (file.exists()) {
+            return file.readBytes()
+        }
+        return null
+    }
+
+    fun readTxtFile(path: String): String {
+        val file = getFile(path)
+        if (file.exists()) {
+            return file.readText()
+        }
+        return ""
+    }
+
+    fun readTxtFile(path: String, charsetName: String): String {
+        val file = getFile(path)
+        if (file.exists()) {
+            return String(file.readBytes(), charset(charsetName))
+        }
+        return ""
+    }
+
+    fun deleteFile(path: String): Boolean {
+        val file = getFile(path)
+        return FileUtils.delete(file, true)
+    }
+
+    /**
+     * js实现Zip压缩文件解压
+     * @param zipPath 相对路径
+     * @return 相对路径
+     */
+        fun unzipFile(zipPath: String): String {
+        return unArchiveFile(zipPath)
+    }
+
+    /**
+     * js实现7Zip压缩文件解压
+     * @param zipPath 相对路径
+     * @return 相对路径
+     */
+        fun un7zFile(zipPath: String): String {
+        return unArchiveFile(zipPath)
+    }
+
+    /**
+     * js实现Rar压缩文件解压
+     * @param zipPath 相对路径
+     * @return 相对路径
+     */
+        fun unrarFile(zipPath: String): String {
+        return unArchiveFile(zipPath)
+    }
+
+    fun unArchiveFile(zipPath: String): String = ""
+
+    fun getTxtInFolder(path: String): String = ""
+
+    fun getZipStringContent(url: String, path: String): String {
+        val byteArray = getZipByteArrayContent(url, path) ?: return ""
+        return String(byteArray, Charsets.UTF_8)
+    }
+
+    fun getZipStringContent(url: String, path: String, charsetName: String): String {
+        val byteArray = getZipByteArrayContent(url, path) ?: return ""
+        return String(byteArray, Charset.forName(charsetName))
+    }
+
+    fun getRarStringContent(url: String, path: String): String = ""
+    fun getRarStringContent(url: String, path: String, charsetName: String): String = ""
+    fun get7zStringContent(url: String, path: String): String = ""
+    fun get7zStringContent(url: String, path: String, charsetName: String): String = ""
+
+    fun getZipByteArrayContent(url: String, path: String): ByteArray? {
+        val bytes = if (url.isAbsUrl()) {
+            AnalyzeUrl(url, source = getSource(), coroutineContext = context).getByteArray()
+        } else {
+            HexUtil.decodeHex(url)
+        }
+        val bos = ByteArrayOutputStream()
+        ZipInputStream(ByteArrayInputStream(bytes)).use { zis ->
+            var entry: ZipEntry?
+            while (zis.nextEntry.also { entry = it } != null) {
+                if (entry?.name == path) {
+                    zis.copyTo(bos)
+                    return bos.toByteArray()
+                }
+            }
+        }
+        return null
+    }
+
+    fun getRarByteArrayContent(url: String, path: String): ByteArray? = null
+
+    fun get7zByteArrayContent(url: String, path: String): ByteArray? = null
+
+
+//******************文件操作************************//
+
+    /**
+     * 解析字体Base64数据,返回字体解析类
+     */
+    @Deprecated(
+        "Deprecated",
+        ReplaceWith("queryTTF(data)")
+    )
+    fun queryBase64TTF(data: String?): QueryTTF? {
+        log("queryBase64TTF(String)方法已过时,并将在未来删除；请无脑使用queryTTF(Any)替代，新方法支持传入 url、本地文件、base64、ByteArray 自动判断&自动缓存，特殊情况需禁用缓存请传入第二可选参数false:Boolean")
+        return queryTTF(data)
+    }
+
+    /**
+     * 返回字体解析类
+     * @param data 支持url,本地文件,base64,ByteArray,自动判断,自动缓存
+     * @param useCache 可选开关缓存,不传入该值默认开启缓存
+     */
+    @OptIn(ExperimentalStdlibApi::class)
+    fun queryTTF(data: Any?, useCache: Boolean): QueryTTF? {
+        try {
+            var key: String? = null
+            var qTTF: QueryTTF?
+            when (data) {
+                is String -> {
+                    if (useCache) {
+                        key = MessageDigest.getInstance("SHA-256").digest(data.toByteArray())
+                            .toHexString()
+                        qTTF = AppCacheManager.getQueryTTF(key)
+                        if (qTTF != null) return qTTF
+                    }
+                    val font: ByteArray? = when {
+                        data.isAbsUrl() -> AnalyzeUrl(
+                            data,
+                            source = getSource(),
+                            coroutineContext = context
+                        ).getByteArray()
+
+                        else -> base64DecodeToByteArray(data)
+                    }
+                    font ?: return null
+                    qTTF = QueryTTF(font)
+                }
+
+                is ByteArray -> {
+                    if (useCache) {
+                        key = MessageDigest.getInstance("SHA-256").digest(data).toHexString()
+                        qTTF = AppCacheManager.getQueryTTF(key)
+                        if (qTTF != null) return qTTF
+                    }
+                    qTTF = QueryTTF(data)
+                }
+
+                else -> return null
+            }
+            if (key != null) AppCacheManager.put(key, qTTF)
+            return qTTF
+        } catch (e: Exception) {
+            AppLog.put("[queryTTF] 获取字体处理类出错", e)
+            throw e
+        }
+    }
+
+    fun queryTTF(data: Any?): QueryTTF? {
+        return queryTTF(data, true)
+    }
+
+    /**
+     * @param text 包含错误字体的内容
+     * @param errorQueryTTF 错误的字体
+     * @param correctQueryTTF 正确的字体
+     * @param filter 删除 errorQueryTTF 中不存在的字符
+     */
+    fun replaceFont(
+        text: String,
+        errorQueryTTF: QueryTTF?,
+        correctQueryTTF: QueryTTF?,
+        filter: Boolean
+    ): String {
+        if (errorQueryTTF == null || correctQueryTTF == null) return text
+        val contentArray = text.toStringArray() //这里不能用toCharArray,因为有些文字占多个字节
+        val intArray = IntArray(1)
+        contentArray.forEachIndexed { index, s ->
+            val oldCode = s.codePointAt(0)
+            // 忽略正常的空白字符
+            if (errorQueryTTF.isBlankUnicode(oldCode)) {
+                return@forEachIndexed
+            }
+            // 删除轮廓数据不存在的字符
+            var glyf = errorQueryTTF.getGlyfByUnicode(oldCode)  // 轮廓数据不存在
+            if (errorQueryTTF.getGlyfIdByUnicode(oldCode) == 0) glyf = null // 轮廓数据指向保留索引0
+            if (filter && (glyf == null)) {
+                contentArray[index] = ""
+                return@forEachIndexed
+            }
+            // 使用轮廓数据反查Unicode
+            val code = correctQueryTTF.getUnicodeByGlyf(glyf)
+            if (code != 0) {
+                intArray[0] = code
+                contentArray[index] = String(intArray, 0, 1)
+            }
+        }
+        return contentArray.joinToString("")
+    }
+
+    /**
+     * @param text 包含错误字体的内容
+     * @param errorQueryTTF 错误的字体
+     * @param correctQueryTTF 正确的字体
+     */
+    fun replaceFont(
+        text: String,
+        errorQueryTTF: QueryTTF?,
+        correctQueryTTF: QueryTTF?
+    ): String {
+        return replaceFont(text, errorQueryTTF, correctQueryTTF, false)
+    }
+
+
+    /**
+     * 章节数转数字
+     */
+        fun toNumChapter(s: String?): String? {
+        s ?: return null
+        val matcher = AppPattern.titleNumPattern.matcher(s)
+        if (matcher.find()) {
+            val intStr = StringUtils.stringToInt(matcher.group(2))
+            return "${matcher.group(1)}${intStr}${matcher.group(3)}"
+        }
+        return s
+    }
+
+
+    fun toURL(urlStr: String): JsURL {
+        return JsURL(urlStr)
+    }
+
+    fun toURL(url: String, baseUrl: String? = null): JsURL {
+        return JsURL(url, baseUrl)
+    }
+
+    fun toast(msg: Any?) {}
+
+    fun longToast(msg: Any?) {}
+
+    fun log(msg: Any?): Any? {
+        rhinoContextOrNull?.ensureActive()
+        getSource()?.let {
+            Debug.log(it.getKey(), msg.toString())
+        } ?: Debug.log(msg.toString())
+        AppLog.putDebug("${getTag() ?: "源"}调试输出: $msg")
+        return msg
+    }
+
+    fun logType(any: Any?) {
+        if (any == null) {
+            log("null")
+        } else {
+            log(any.javaClass.name)
+        }
+    }
+
+    fun randomUUID(): String {
+        return UUID.randomUUID().toString()
+    }
+
+    fun androidId(): String {
+        return AppConst.androidId
+    }
+
+    fun openUrl(url: String) {}
+
+    fun openUrl(url: String, mimeType: String? = null) {}
+
+    fun getReadBookConfig(): String = "{}"
+
+    fun getReadBookConfigMap(): Map<String, Any> = emptyMap()
+
+    fun getThemeMode(): String = "0"
+
+    fun getThemeConfig(): String = "{}"
+
+    fun getThemeConfigMap(): Map<String, Any?> = emptyMap()
+
+}

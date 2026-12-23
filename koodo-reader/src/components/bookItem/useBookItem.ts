@@ -1,0 +1,354 @@
+import { useState, useEffect, useCallback, useRef } from "react";
+import BookModel from "../../models/Book";
+import BookUtil from "../../utils/file/bookUtil";
+import CoverUtil from "../../utils/file/coverUtil";
+import { ConfigService, CollectionUtil } from "../../assets/lib/kookit-extra-browser.min";
+import {
+  getBookRecordLocation,
+  isFavoriteKey,
+  isTopKey,
+} from "../../utils/reader/bookConfigCache";
+import {
+  setBookDragData,
+  parseBookDragData,
+  isBookDragEvent,
+  filterNonCollectionKeys,
+  getMovedFromSuffix,
+} from "../../utils/reader/bookDrag";
+import toast from "react-hot-toast";
+import i18n from "../../i18n";
+
+const collectionUtil = new CollectionUtil(ConfigService);
+
+export interface BookItemSharedProps {
+  book: BookModel;
+  refreshBookKey: string;
+  isSelectBook: boolean;
+  isSelected?: boolean;
+  selectedBooks: string[];
+  // 只给 shift 连选用，用 ref 传：数组引用变化不能让整张列表重渲染
+  allBooksRef?: { current: BookModel[] };
+  bookIndex?: number;
+  handleRefreshBookCover: (key: string) => void;
+  handleReadingBook: (book: BookModel) => void;
+  handleSelectBook: (isSelectBook: boolean) => void;
+  handleSelectedBooks: (selectedBooks: string[]) => void;
+  handleFetchBooks?: () => void;
+  handleCollectionDialogBooks: (books: string[]) => void;
+  handleAddCollectionDialog: (isOpen: boolean) => void;
+}
+
+export function useBookItem(props: BookItemSharedProps) {
+  const {
+    book,
+    refreshBookKey,
+    isSelectBook,
+    isSelected,
+    selectedBooks,
+    allBooksRef,
+    bookIndex,
+    handleRefreshBookCover,
+    handleReadingBook,
+    handleSelectBook,
+    handleSelectedBooks,
+    handleFetchBooks,
+    handleCollectionDialogBooks,
+    handleAddCollectionDialog,
+  } = props;
+
+  const [isFavorite, setIsFavorite] = useState(isFavoriteKey(book.key));
+  const [left, setLeft] = useState(0);
+  const [top, setTop] = useState(0);
+  const [direction, setDirection] = useState("horizontal");
+  const [isHover, setIsHover] = useState(false);
+  const [cover, setCover] = useState("");
+  const [isCoverExist, setIsCoverExist] = useState(false);
+  const [isBookOffline, setIsBookOffline] = useState(true);
+  const [isDropTarget, setIsDropTarget] = useState(false);
+
+  // Track previous values for comparison
+  const prevBookKeyRef = useRef(book.key);
+  const prevRefreshBookKeyRef = useRef(refreshBookKey);
+
+  useEffect(() => {
+    let cancelled = false;
+    async function loadCoverAndOffline() {
+      let [newCover, newIsCoverExist, newIsBookOffline] = await Promise.all([
+        CoverUtil.getCover(book),
+        CoverUtil.isCoverExist(book),
+        BookUtil.isBookOffline(book.key),
+      ]);
+      if (
+        newCover &&
+        !newCover.startsWith("data:") &&
+        !newCover.startsWith("blob:") &&
+        !newCover.startsWith("http")
+      ) {
+        newCover = newCover + "?t=" + Date.now();
+      }
+      if (!cancelled) {
+        setCover(newCover);
+        setIsCoverExist(newIsCoverExist);
+        setIsBookOffline(newIsBookOffline);
+      }
+    }
+    loadCoverAndOffline();
+    return () => {
+      cancelled = true;
+    };
+  }, [book]);
+
+  // Replicate UNSAFE_componentWillReceiveProps logic
+  useEffect(() => {
+    const bookKeyChanged = book.key !== prevBookKeyRef.current;
+    const refreshTriggered =
+      refreshBookKey === book.key &&
+      refreshBookKey !== prevRefreshBookKeyRef.current;
+
+    prevBookKeyRef.current = book.key;
+    prevRefreshBookKeyRef.current = refreshBookKey;
+
+    if (!bookKeyChanged && !refreshTriggered) return;
+
+    let cancelled = false;
+    async function refreshCover() {
+      let newCover = await CoverUtil.getCover(book);
+      const newIsCoverExist = await CoverUtil.isCoverExist(book);
+      if (
+        newCover &&
+        !newCover.startsWith("data:") &&
+        !newCover.startsWith("blob:") &&
+        !newCover.startsWith("http")
+      ) {
+        newCover = newCover + "?t=" + Date.now();
+      }
+      const newIsBookOffline = await BookUtil.isBookOffline(book.key);
+      if (!cancelled) {
+        setIsFavorite(isFavoriteKey(book.key));
+        setCover(newCover);
+        setIsCoverExist(newIsCoverExist);
+        setIsBookOffline(newIsBookOffline);
+        handleRefreshBookCover("");
+      }
+    }
+    refreshCover();
+    return () => {
+      cancelled = true;
+    };
+  }, [book.key, refreshBookKey]); // intentionally omitting other deps to replicate componentWillReceiveProps behaviour
+
+  const handleShiftSelect = useCallback(() => {
+    const allBooks = allBooksRef?.current;
+    if (!allBooks || bookIndex === undefined) return;
+    let firstSelectedIndex = -1;
+    let lastSelectedIndex = -1;
+    for (let i = 0; i < allBooks.length; i++) {
+      if (selectedBooks.indexOf(allBooks[i].key) > -1) {
+        if (firstSelectedIndex === -1) firstSelectedIndex = i;
+        lastSelectedIndex = i;
+      }
+    }
+    if (firstSelectedIndex === -1) {
+      if (!isSelectBook) {
+        handleSelectBook(true);
+      }
+      handleSelectedBooks([book.key]);
+      return;
+    }
+    if (bookIndex >= firstSelectedIndex && bookIndex <= lastSelectedIndex) {
+      const rangeKeys = allBooks
+        .slice(firstSelectedIndex, bookIndex + 1)
+        .map((b) => b.key);
+      handleSelectedBooks(rangeKeys);
+    } else {
+      const anchorIndex =
+        bookIndex < firstSelectedIndex ? firstSelectedIndex : lastSelectedIndex;
+      const start = Math.min(anchorIndex, bookIndex);
+      const end = Math.max(anchorIndex, bookIndex);
+      const rangeKeys = allBooks.slice(start, end + 1).map((b) => b.key);
+      const merged = Array.from(new Set([...selectedBooks, ...rangeKeys]));
+      handleSelectedBooks(merged);
+    }
+  }, [
+    allBooksRef,
+    bookIndex,
+    selectedBooks,
+    isSelectBook,
+    book.key,
+    handleSelectBook,
+    handleSelectedBooks,
+  ]);
+
+  const handleJump = useCallback(
+    (event?: React.MouseEvent) => {
+      if (isSelectBook) {
+        if (event?.shiftKey) {
+          handleShiftSelect();
+        } else {
+          handleSelectedBooks(
+            isSelected
+              ? selectedBooks.filter((item) => item !== book.key)
+              : [...selectedBooks, book.key]
+          );
+        }
+        return;
+      }
+      handleReadingBook(book);
+      BookUtil.redirectBook(book);
+    },
+    [
+      isSelectBook,
+      isSelected,
+      selectedBooks,
+      book,
+      handleShiftSelect,
+      handleReadingBook,
+      handleSelectedBooks,
+    ]
+  );
+
+  const handleSelectIconClick = useCallback(
+    (event: React.MouseEvent) => {
+      if (isSelectBook) {
+        if (event.shiftKey) {
+          handleShiftSelect();
+        } else {
+          handleSelectedBooks(
+            isSelected
+              ? selectedBooks.filter((item) => item !== book.key)
+              : [...selectedBooks, book.key]
+          );
+        }
+      } else {
+        handleSelectBook(true);
+        handleSelectedBooks([book.key]);
+      }
+      setIsHover(false);
+      event?.stopPropagation();
+    },
+    [
+      isSelectBook,
+      isSelected,
+      selectedBooks,
+      book.key,
+      handleShiftSelect,
+      handleSelectBook,
+      handleSelectedBooks,
+    ]
+  );
+
+  const getPercentage = useCallback((): string => {
+    const record = getBookRecordLocation(book.key);
+    if (record && record.percentage) {
+      return record.percentage;
+    }
+    return "0";
+  }, [book.key]);
+
+  const isFavoriteBook = useCallback((): boolean => {
+    return isFavoriteKey(book.key);
+  }, [book.key]);
+
+  const isTopBook = useCallback((): boolean => {
+    return isTopKey(book.key);
+  }, [book.key]);
+
+  const handleBookDragStart = useCallback(
+    (e: React.DragEvent) => {
+      const keys =
+        isSelectBook &&
+        selectedBooks.length > 0 &&
+        selectedBooks.includes(book.key)
+          ? selectedBooks
+          : [book.key];
+      setBookDragData(e, keys);
+    },
+    [book.key, isSelectBook, selectedBooks]
+  );
+
+  const handleBookDropDragOver = useCallback((e: React.DragEvent) => {
+    if (!isBookDragEvent(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.dataTransfer) {
+      e.dataTransfer.dropEffect = "copy";
+    }
+  }, []);
+
+  const handleBookDropDragEnter = useCallback((e: React.DragEvent) => {
+    if (!isBookDragEvent(e)) return;
+    e.preventDefault();
+    setIsDropTarget(true);
+  }, []);
+
+  const handleBookDropDragLeave = useCallback((e: React.DragEvent) => {
+    if (e.currentTarget.contains(e.relatedTarget as Node)) return;
+    setIsDropTarget(false);
+  }, []);
+
+  const handleBookBookDrop = useCallback(
+    (e: React.DragEvent) => {
+      if (!isBookDragEvent(e)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      setIsDropTarget(false);
+      if (collectionUtil.isDeletedKey(book.key)) return;
+      let bookKeys = filterNonCollectionKeys(parseBookDragData(e)).filter(
+        (key) => key !== book.key && !collectionUtil.isDeletedKey(key)
+      );
+      if (bookKeys.length === 0) return;
+      let collection = collectionUtil.getActiveCollectionByBook(book.key);
+      if (collection) {
+        let { added, movedFrom } = collectionUtil.addBooksToCollection(
+          collection.key,
+          bookKeys
+        );
+        if (added > 0 || movedFrom.length > 0) {
+          toast.success(
+            i18n.t("Added to collection") + getMovedFromSuffix(movedFrom)
+          );
+          if (handleFetchBooks) handleFetchBooks();
+        }
+      } else {
+        handleCollectionDialogBooks([book.key, ...bookKeys]);
+        handleAddCollectionDialog(true);
+      }
+    },
+    [
+      book.key,
+      handleFetchBooks,
+      handleCollectionDialogBooks,
+      handleAddCollectionDialog,
+    ]
+  );
+
+  return {
+    // state
+    isFavorite,
+    setIsFavorite,
+    left,
+    setLeft,
+    top,
+    setTop,
+    direction,
+    setDirection,
+    isHover,
+    setIsHover,
+    cover,
+    isCoverExist,
+    isBookOffline,
+    isDropTarget,
+    // handlers
+    handleShiftSelect,
+    handleJump,
+    handleSelectIconClick,
+    handleBookDragStart,
+    handleBookDropDragOver,
+    handleBookDropDragEnter,
+    handleBookDropDragLeave,
+    handleBookBookDrop,
+    getPercentage,
+    isFavoriteBook,
+    isTopBook,
+  };
+}

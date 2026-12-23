@@ -1,0 +1,45 @@
+# 三个子项目各自带独立 Git 历史；本仓库归档其当前工作树，故忽略嵌套 .git
+/koodo-reader/.git/
+/kookit/.git/
+/legado/.git/
+
+# 依赖与构建产物
+node_modules/
+build/
+dist/
+release/
+.cxx/
+.externalNativeBuild/
+.kotlin/
+.gradle/
+/app/app/
+/app/google/
+/captures/
+/tmp/
+*.iml
+.idea/
+.vscode/
+
+# 本地运行数据、缓存与日志
+.dev-userdata/
+*.log
+.local.properties
+local.properties
+.gradle.properties
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# 本地工具与辅助配置
+.workbuddy/
+.qoder/
+.claude/
+.superpowers/
+.playwright-mcp/
+.commandcode/
+/superpowers/
+/.pnp
+.pnp.js
+coverage/
+test-results/
+playwright-report/

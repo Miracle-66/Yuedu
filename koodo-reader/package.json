@@ -1,0 +1,410 @@
+{
+  "name": "koodo-reader",
+  "main": "main.js",
+  "version": "2.5.1",
+  "description": "Koodo Reader is a cross-platform ebook reader",
+  "author": {
+    "name": "App by Troye",
+    "email": "feedback@koodoreader.com"
+  },
+  "engines": {
+    "node": ">=22.12.0",
+    "npm": ">=6.0.0"
+  },
+  "repository": "https://github.com/koodo-reader/koodo-reader",
+  "private": false,
+  "resolutions": {
+    "node-gyp": "^10.0.0"
+  },
+  "dependencies": {
+    "@aws-sdk/client-s3": "3.564.0",
+    "@mozilla/readability": "^0.6.0",
+    "@web-ppt/core": "0.4.5",
+    "agent-base": "^7.1.2",
+    "axios": "0.31.1",
+    "basic-ftp": "5.3.1",
+    "better-sqlite3": "^13.0.3",
+    "buffer": "^6.0.3",
+    "chardet": "^2.0.0",
+    "chmlib-ts": "0.3.0",
+    "color-thief-browser": "^2.0.2",
+    "copy-text-to-clipboard": "^3.2.2",
+    "crypto-js": "^4.2.0",
+    "discord-rpc": "^4.0.1",
+    "dompurify": "3.4.0",
+    "electron-is-dev": "^1.1.0",
+    "electron-log": "^5.4.3",
+    "electron-store": "^8.0.1",
+    "fflate": "^0.8.2",
+    "file-saver": "^2.0.5",
+    "form-data": "4.0.4",
+    "fs-extra": "^9.1.0",
+    "hammerjs": "^2.0.8",
+    "howler": "^2.2.3",
+    "https-proxy-agent": "^7.0.6",
+    "js-mdict": "6.0.8",
+    "js-untar": "^2.0.0",
+    "jszip": "^3.10.1",
+    "liteofd": "0.5.3",
+    "localforage": "^1.10.0",
+    "lzma1": "0.8.0",
+    "mammoth": "^1.8.0",
+    "marked": "^15.0.11",
+    "megajs": "^1.3.9",
+    "mhtml2html": "^3.0.0",
+    "node-machine-id": "^1.1.12",
+    "qs": "^6.11.2",
+    "rangy": "1.3.0",
+    "react-hot-toast": "^2.6.1",
+    "react-sortablejs": "^6.1.4",
+    "react-tooltip": "^5.28.0",
+    "recharts": "^3.8.1",
+    "socks-proxy-agent": "^8.0.3",
+    "sortablejs": "^1.15.6",
+    "sse.js": "^2.6.0",
+    "ssh2-sftp-client": "^11.0.0",
+    "tar-stream": "^3.2.1",
+    "underscore": "^1.13.7",
+    "uuid": "^11.0.5",
+    "webdav": "^5.7.1",
+    "yauzl": "^3.4.0",
+    "yazl": "^3.3.1",
+    "zustand": "^5.0.0"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.64.1",
+    "@types/file-saver": "^2.0.7",
+    "@types/hammerjs": "^2.0.46",
+    "@types/node": "^22.20.5",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "@types/underscore": "^1.13.0",
+    "@vitejs/plugin-react": "^4.4.1",
+    "concurrently": "^5.0.1",
+    "cross-env": "^6.0.3",
+    "electron": "^35.0.0",
+    "electron-builder": "^26.16.1",
+    "electron-rebuild": "^3.2.9",
+    "html-react-parser": "^6.1.9",
+    "i18next": "^23.11.5",
+    "lottie-react": "^2.4.0",
+    "nodemon": "^3.1.3",
+    "react": "^19.3.1",
+    "react-colorful": "^5.6.1",
+    "react-device-detect": "^2.2.3",
+    "react-dom": "^19.3.1",
+    "react-dropzone": "^14.4.1",
+    "react-i18next": "^14.1.3",
+    "react-is": "^19.3.0",
+    "react-router-dom": "^7.18.4",
+    "rollup-plugin-visualizer": "^7.1.1",
+    "typescript": "^5.9.3",
+    "vite": "^6.3.5",
+    "vite-plugin-node-polyfills": "^0.28.0",
+    "vitest": "^5.0.5",
+    "wait-on": "^7.0.1"
+  },
+  "scripts": {
+    "analyze": "cross-env ANALYZE=true NODE_OPTIONS=--max-old-space-size=8192 vite build",
+    "start": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "pretest:e2e": "yarn build",
+    "test:e2e": "playwright test",
+    "ele": "electron .",
+    "dev": "concurrently \"cross-env BROWSER=none npm start\" \"wait-on http://127.0.0.1:3000/ && nodemon --watch main.js --watch src/utils/plugins/main --ext js --exec electron .\"",
+    "release": "electron-builder",
+    "prerelease": "yarn build",
+    "postinstall": "node scripts/patch-nan.js && electron-builder install-app-deps",
+    "rebuild": "electron-rebuild -f -w better-sqlite3"
+  },
+  "build": {
+    "appId": "xyz.960960.koodo",
+    "productName": "Koodo Reader",
+    "copyright": "Copyright (c) 2020-2026 ${author}",
+    "files": [
+      "build/**/*",
+      "node_modules/**/*",
+      "!node_modules/liteofd/dist/assets/fonts/**",
+      "package.json",
+      "src/assets/lib/kookit-extra.min.mjs",
+      "src/utils/plugins/main/**/*.js",
+      "main.js",
+      "src/utils/main/**/*.js",
+      "preload.js",
+      "chat-preload.js"
+    ],
+    "asarUnpack": [
+      "src/utils/plugins/main/voice/customVoiceWorker.js",
+      "node_modules/asynckit/**",
+      "node_modules/axios/**",
+      "node_modules/call-bind/**",
+      "node_modules/call-bind-apply-helpers/**",
+      "node_modules/combined-stream/**",
+      "node_modules/delayed-stream/**",
+      "node_modules/dunder-proto/**",
+      "node_modules/es-define-property/**",
+      "node_modules/es-errors/**",
+      "node_modules/es-object-atoms/**",
+      "node_modules/es-set-tostringtag/**",
+      "node_modules/follow-redirects/**",
+      "node_modules/form-data/**",
+      "node_modules/function-bind/**",
+      "node_modules/get-intrinsic/**",
+      "node_modules/get-proto/**",
+      "node_modules/gopd/**",
+      "node_modules/has/**",
+      "node_modules/has-symbols/**",
+      "node_modules/has-tostringtag/**",
+      "node_modules/hasown/**",
+      "node_modules/math-intrinsics/**",
+      "node_modules/mime-db/**",
+      "node_modules/mime-types/**",
+      "node_modules/object-inspect/**",
+      "node_modules/proxy-from-env/**",
+      "node_modules/qs/**",
+      "node_modules/side-channel/**",
+      "node_modules/uuid/**"
+    ],
+    "extraResources": [
+      {
+        "from": "assets/macos",
+        "to": "assets/macos",
+        "filter": [
+          "ocr-*-apple-darwin"
+        ]
+      }
+    ],
+    "protocols": {
+      "name": "KoodoReader",
+      "schemes": [
+        "koodo-reader"
+      ]
+    },
+    "directories": {
+      "buildResources": "assets"
+    },
+    "publish": {
+      "provider": "github",
+      "repo": "koodo-reader",
+      "owner": "koodo-reader"
+    },
+    "buildDependenciesFromSource": false,
+    "nodeGypRebuild": false,
+    "fileAssociations": [
+      {
+        "ext": "epub",
+        "icon": "assets/icons/epub",
+        "role": "Viewer",
+        "mimeType": "application/epub+zip"
+      },
+      {
+        "ext": "pdf",
+        "icon": "assets/icons/pdf",
+        "role": "Viewer",
+        "mimeType": "application/pdf"
+      },
+      {
+        "ext": "mobi",
+        "icon": "assets/icons/mobi",
+        "role": "Viewer",
+        "mimeType": "application/x-mobipocket-ebook"
+      },
+      {
+        "ext": "azw3",
+        "icon": "assets/icons/azw3",
+        "role": "Viewer",
+        "mimeType": "application/vnd.amazon.ebook"
+      },
+      {
+        "ext": "azw",
+        "icon": "assets/icons/azw3",
+        "role": "Viewer",
+        "mimeType": "application/vnd.amazon.ebook"
+      },
+      {
+        "ext": "cbz",
+        "icon": "assets/icons/comic",
+        "role": "Viewer",
+        "mimeType": "application/x-cbz"
+      },
+      {
+        "ext": "cbr",
+        "icon": "assets/icons/comic",
+        "role": "Viewer",
+        "mimeType": "application/x-cbr"
+      },
+      {
+        "ext": "cbt",
+        "icon": "assets/icons/comic",
+        "role": "Viewer",
+        "mimeType": "application/x-cbt"
+      },
+      {
+        "ext": "cb7",
+        "icon": "assets/icons/comic",
+        "role": "Viewer",
+        "mimeType": "application/x-cb7"
+      },
+      {
+        "ext": "fb2",
+        "icon": "assets/icons/fb2",
+        "role": "Viewer",
+        "mimeType": "application/x-fictionbook+xml"
+      },
+      {
+        "ext": "chm",
+        "role": "Viewer",
+        "mimeType": "application/vnd.ms-htmlhelp"
+      },
+      {
+        "ext": "umd",
+        "icon": "assets/icons/fb2",
+        "role": "Viewer",
+        "mimeType": "application/x-umd"
+      },
+      {
+        "ext": "kdz",
+        "icon": "assets/icons/epub",
+        "role": "Viewer",
+        "mimeType": "application/vnd.koodo.kdz"
+      }
+    ],
+    "extends": null,
+    "dmg": {
+      "contents": [
+        {
+          "x": 410,
+          "y": 150,
+          "type": "link",
+          "path": "/Applications"
+        },
+        {
+          "x": 130,
+          "y": 150,
+          "type": "file"
+        }
+      ]
+    },
+    "mac": {
+      "darkModeSupport": true,
+      "entitlements": "assets/macos/entitlements.mac.plist",
+      "entitlementsInherit": "assets/macos/entitlements.mac.plist",
+      "identity": "Liang Guo",
+      "gatekeeperAssess": false,
+      "hardenedRuntime": true,
+      "notarize": true,
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "x64",
+            "arm64"
+          ]
+        }
+      ],
+      "icon": "assets/icons/icon.icns",
+      "category": "public.app-category.productivity",
+      "artifactName": "${productName}-${version}-${arch}.${ext}"
+    },
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64",
+            "ia32",
+            "arm64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "assets/icons/icon.ico",
+      "artifactName": "${productName}-${version}-${arch}-Win.${ext}"
+    },
+    "linux": {
+      "icon": "assets/icons",
+      "category": "Office",
+      "target": [
+        {
+          "target": "snap",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "deb",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "rpm",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "AppImage",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "artifactName": "${productName}-${version}-${arch}.${ext}"
+    },
+    "portable": {
+      "artifactName": "${productName}-${version}-${arch}-Portable.${ext}"
+    },
+    "appx": {
+      "applicationId": "com.koodoreader.electron",
+      "identityName": "AppbyTroye.KoodoReader",
+      "publisher": "CN=0AEAD7C6-DF4A-4D05-8FA0-D816D7DE37FF",
+      "publisherDisplayName": "App by Troye",
+      "artifactName": "${productName}-${version}-${arch}.${ext}",
+      "displayName": "Koodo Reader",
+      "backgroundColor": "transparent"
+    },
+    "nsis": {
+      "artifactName": "${productName}-${version}-${arch}.${ext}",
+      "oneClick": true,
+      "allowToChangeInstallationDirectory": false,
+      "buildUniversalInstaller": false,
+      "include": "assets/windows/installer.nsh"
+    },
+    "snap": {
+      "base": "core22",
+      "publish": [
+        {
+          "provider": "github"
+        }
+      ]
+    }
+  },
+  "browserslist": {
+    "production": [
+      ">0.2%",
+      "not dead",
+      "not op_mini all"
+    ],
+    "development": [
+      "last 1 chrome version",
+      "last 1 firefox version",
+      "last 1 safari version"
+    ]
+  }
+}

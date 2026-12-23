@@ -1,0 +1,179 @@
+package io.legado.core.model
+
+import io.legado.core.data.entities.Book
+import io.legado.core.data.entities.BookChapter
+import io.legado.core.data.entities.BookSource
+import io.legado.core.help.book.isWebFile
+import io.legado.core.help.coroutine.CompositeCoroutine
+import io.legado.core.model.webBook.WebBook
+import io.legado.core.utils.HtmlFormatter
+import io.legado.core.utils.isAbsUrl
+import io.legado.core.utils.stackTraceStr
+import kotlinx.coroutines.CoroutineScope
+import java.text.SimpleDateFormat
+import java.util.*
+
+object Debug {
+    var callback: Callback? = null
+    private var debugSource: String? = null
+    private val tasks: CompositeCoroutine = CompositeCoroutine()
+    val debugMessageMap = HashMap<String, String>()
+    private val debugTimeMap = HashMap<String, Long>()
+    var isChecking: Boolean = false
+
+    private val debugTimeFormat = SimpleDateFormat("[mm:ss.SSS]", Locale.getDefault())
+    private var startTime: Long = System.currentTimeMillis()
+
+    @Synchronized
+    fun log(
+        sourceUrl: String?,
+        msg: String = "",
+        print: Boolean = true,
+        isHtml: Boolean = false,
+        showTime: Boolean = true,
+        state: Int = 1
+    ) {
+        callback?.let {
+            if ((debugSource != sourceUrl || !print)) return
+            var printMsg = msg
+            if (isHtml) {
+                printMsg = HtmlFormatter.format(msg)
+            }
+            if (showTime) {
+                val time = debugTimeFormat.format(Date(System.currentTimeMillis() - startTime))
+                printMsg = "$time $printMsg"
+            }
+            it.printLog(state, printMsg)
+        }
+    }
+
+    fun cancelDebug() {
+        tasks.clear()
+    }
+
+    fun startDebug(scope: CoroutineScope, bookSource: BookSource, key: String) {
+        cancelDebug()
+        debugSource = bookSource.bookSourceUrl
+        startTime = System.currentTimeMillis()
+        when {
+            key.isAbsUrl() -> {
+                val book = Book()
+                book.origin = bookSource.bookSourceUrl
+                book.bookUrl = key
+                log(debugSource, "⇒开始访问详情页:$key")
+                infoDebug(scope, bookSource, book)
+            }
+            key.startsWith("++") -> {
+                val url = key.substring(2)
+                val book = Book()
+                book.origin = bookSource.bookSourceUrl
+                book.tocUrl = url
+                log(debugSource, "⇒开始访目录页:$url")
+                tocDebug(scope, bookSource, book)
+            }
+            key.startsWith("--") -> {
+                val url = key.substring(2)
+                val book = Book()
+                book.origin = bookSource.bookSourceUrl
+                log(debugSource, "⇒开始访正文页:$url")
+                val chapter = BookChapter()
+                chapter.title = "调试"
+                chapter.url = url
+                contentDebug(scope, bookSource, book, chapter, null)
+            }
+            else -> {
+                log(debugSource, "⇒开始搜索关键字:$key")
+                searchDebug(scope, bookSource, key)
+            }
+        }
+    }
+
+    private fun searchDebug(scope: CoroutineScope, bookSource: BookSource, key: String) {
+        log(debugSource, "︾开始解析搜索页")
+        val search = WebBook.searchBook(scope, bookSource, key, 1)
+            .onSuccess { searchBooks ->
+                if (searchBooks.isNotEmpty()) {
+                    log(debugSource, "︽搜索页解析完成")
+                    log(debugSource, showTime = false)
+                    infoDebug(scope, bookSource, searchBooks[0].toBook())
+                } else {
+                    log(debugSource, "︽未获取到书籍", state = -1)
+                }
+            }
+            .onError {
+                log(debugSource, it.stackTraceStr, state = -1)
+            }
+        tasks.add(search)
+    }
+
+    private fun infoDebug(scope: CoroutineScope, bookSource: BookSource, book: Book) {
+        if (book.tocUrl.isNotBlank()) {
+            log(debugSource, "≡已获取目录链接,跳过详情页")
+            log(debugSource, showTime = false)
+            tocDebug(scope, bookSource, book)
+            return
+        }
+        log(debugSource, "︾开始解析详情页")
+        val info = WebBook.getBookInfo(scope, bookSource, book)
+            .onSuccess {
+                log(debugSource, "︽详情页解析完成")
+                log(debugSource, showTime = false)
+                if (!book.isWebFile) {
+                    tocDebug(scope, bookSource, book)
+                } else {
+                    log(debugSource, "≡文件类书源跳过解析目录", state = 1000)
+                }
+            }
+            .onError {
+                log(debugSource, it.stackTraceStr, state = -1)
+            }
+        tasks.add(info)
+    }
+
+    private fun tocDebug(scope: CoroutineScope, bookSource: BookSource, book: Book) {
+        log(debugSource, "︾开始解析目录页")
+        val chapterList = WebBook.getChapterList(scope, bookSource, book)
+            .onSuccess { chapters ->
+                log(debugSource, "︽目录页解析完成")
+                log(debugSource, showTime = false)
+                val toc = chapters.filter { !(it.isVolume && it.url.startsWith(it.title)) }
+                if (toc.isEmpty()) {
+                    log(debugSource, "≡没有正文章节")
+                    return@onSuccess
+                }
+                val nextChapterUrl = toc.getOrNull(1)?.url ?: toc.first().url
+                contentDebug(scope, bookSource, book, toc.first(), nextChapterUrl)
+            }
+            .onError {
+                log(debugSource, it.stackTraceStr, state = -1)
+            }
+        tasks.add(chapterList)
+    }
+
+    private fun contentDebug(
+        scope: CoroutineScope,
+        bookSource: BookSource,
+        book: Book,
+        bookChapter: BookChapter,
+        nextChapterUrl: String?
+    ) {
+        log(debugSource, "︾开始解析正文页")
+        val content = WebBook.getContent(
+            scope = scope,
+            bookSource = bookSource,
+            book = book,
+            bookChapter = bookChapter,
+            nextChapterUrl = nextChapterUrl,
+            needSave = false
+        ).onSuccess {
+            log(debugSource, "︽正文页解析完成", state = 1000)
+        }.onError {
+            log(debugSource, it.stackTraceStr, state = -1)
+        }
+        tasks.add(content)
+    }
+
+    interface Callback {
+        fun printLog(state: Int, msg: String)
+    }
+}
