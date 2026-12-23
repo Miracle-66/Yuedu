@@ -1,4 +1,4 @@
-# 三个子项目各自带独立 Git 历史；本仓库归档其当前工作树，故忽略嵌套 .git
+# 防御性忽略：本仓库是独立完整仓库，子目录内不应再出现嵌套 .git
 /koodo-reader/.git/
 /kookit/.git/
 /legado/.git/
