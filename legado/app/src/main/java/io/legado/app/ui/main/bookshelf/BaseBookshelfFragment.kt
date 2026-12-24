@@ -19,6 +19,7 @@ import io.legado.app.databinding.DialogEditTextBinding
 import io.legado.app.help.DirectLinkUpload
 import io.legado.app.help.config.AppConfig
 import io.legado.app.lib.dialogs.alert
+import io.legado.app.model.ReadBook
 import io.legado.app.ui.about.AppLogDialog
 import io.legado.app.ui.book.cache.CacheActivity
 import io.legado.app.ui.book.group.GroupManageDialog
@@ -39,6 +40,7 @@ import io.legado.app.utils.sendToClip
 import io.legado.app.utils.showDialogFragment
 import io.legado.app.utils.startActivity
 import io.legado.app.utils.toastOnUi
+import java.util.Locale
 
 abstract class BaseBookshelfFragment(layoutId: Int) : VMBaseFragment<BookshelfViewModel>(layoutId),
     MainFragmentInterface {
@@ -120,6 +122,8 @@ abstract class BaseBookshelfFragment(layoutId: Int) : VMBaseFragment<BookshelfVi
 
             R.id.menu_import_bookshelf -> importBookshelfAlert(groupId)
             R.id.menu_log -> showDialogFragment<AppLogDialog>()
+            R.id.menu_txt_sync -> syncTxtCloudProgress()
+            R.id.menu_txt_sync_check -> checkTxtCloudProgress()
         }
     }
 
@@ -282,6 +286,138 @@ abstract class BaseBookshelfFragment(layoutId: Int) : VMBaseFragment<BookshelfVi
                 }
             }
         }
+    }
+
+    fun syncTxtProgressOnRefresh() {
+        ReadBook.syncAllTxtBooksAsync("sync") { report ->
+            if (!isAdded) return@syncAllTxtBooksAsync
+            if (report.error == "not_configured") return@syncAllTxtBooksAsync
+            if (report.applied > 0 || report.uploaded > 0 || report.conflicts > 0 ||
+                report.failed > 0 || report.authFailed
+            ) {
+                toastOnUi(buildTxtSyncMessage(report))
+            }
+        }
+    }
+
+    private fun syncTxtCloudProgress() {
+        toastOnUi(R.string.txt_sync_syncing)
+        ReadBook.syncAllTxtBooksAsync("sync") { report ->
+            if (isAdded) {
+                toastOnUi(buildTxtSyncMessage(report))
+            }
+        }
+    }
+
+    private fun checkTxtCloudProgress() {
+        toastOnUi(R.string.txt_sync_checking)
+        ReadBook.syncAllTxtBooksAsync("check") { report ->
+            if (isAdded) {
+                showTxtSyncReport(report)
+            }
+        }
+    }
+
+    private fun applyCloudTxtDiffs() {
+        ReadBook.syncAllTxtBooksAsync("apply_remote") { report ->
+            if (isAdded) {
+                val message = StringBuilder(getString(R.string.txt_sync_applied_count, report.applied))
+                if (report.failed > 0) {
+                    message.append("\n")
+                        .append(getString(R.string.txt_sync_sync_failed, report.failed))
+                }
+                toastOnUi(message.toString())
+            }
+        }
+    }
+
+    private fun showTxtSyncReport(report: ReadBook.TxtSyncReport) {
+        if (report.error == "not_configured") {
+            toastOnUi(R.string.txt_sync_not_configured)
+            return
+        }
+        if (report.authFailed) {
+            toastOnUi(R.string.txt_sync_pull_auth)
+            return
+        }
+        if (report.checked == 0) {
+            toastOnUi(R.string.txt_sync_no_books)
+            return
+        }
+        val message = StringBuilder()
+        val diffs = report.diffs
+        if (diffs.isEmpty()) {
+            message.append(getString(R.string.txt_sync_check_all_same, report.checked))
+            if (report.failed > 0) {
+                message.append("\n")
+                    .append(getString(R.string.txt_sync_check_failed, report.failed))
+            }
+            alert(R.string.txt_sync_check_title) {
+                setMessage(message.toString())
+                okButton()
+            }
+            return
+        }
+        message.append(getString(R.string.txt_sync_check_summary, report.checked, diffs.size))
+        for (diff in diffs) {
+            val local = formatTxtPercent(diff.localOffset, diff.totalLength)
+            val remote = diff.remoteOffset
+            if (remote == null) {
+                message.append("\n").append(
+                    getString(R.string.txt_sync_check_line_local_only, diff.bookName, local)
+                )
+            } else {
+                val remoteText = formatTxtPercent(remote, diff.totalLength)
+                val line = if (diff.kind == "conflict") {
+                    getString(
+                        R.string.txt_sync_check_line_conflict,
+                        diff.bookName, local, remoteText
+                    )
+                } else {
+                    getString(R.string.txt_sync_check_line, diff.bookName, local, remoteText)
+                }
+                message.append("\n").append(line)
+            }
+        }
+        if (report.failed > 0) {
+            message.append("\n").append(getString(R.string.txt_sync_check_failed, report.failed))
+        }
+        alert(R.string.txt_sync_check_title) {
+            setMessage(message.toString())
+            if (diffs.any { it.remoteOffset != null }) {
+                positiveButton(R.string.txt_sync_use_cloud_all) { applyCloudTxtDiffs() }
+                negativeButton(R.string.close) {}
+            } else {
+                positiveButton(R.string.close) {}
+            }
+        }
+    }
+
+    private fun buildTxtSyncMessage(report: ReadBook.TxtSyncReport): String {
+        if (report.error == "not_configured") return getString(R.string.txt_sync_not_configured)
+        if (report.authFailed) return getString(R.string.txt_sync_pull_auth)
+        if (report.checked == 0) return getString(R.string.txt_sync_no_books)
+        val parts = mutableListOf<String>()
+        if (report.applied > 0 || report.uploaded > 0) {
+            parts.add(
+                getString(R.string.txt_sync_sync_result, report.applied, report.uploaded)
+            )
+        } else if (report.conflicts == 0 && report.failed == 0) {
+            parts.add(getString(R.string.txt_sync_pull_latest))
+        }
+        if (report.conflicts > 0) {
+            parts.add(getString(R.string.txt_sync_sync_conflicts, report.conflicts))
+        }
+        if (report.failed > 0) {
+            parts.add(getString(R.string.txt_sync_sync_failed, report.failed))
+        }
+        if (parts.isEmpty()) parts.add(getString(R.string.txt_sync_pull_latest))
+        return parts.joinToString("\n")
+    }
+
+    private fun formatTxtPercent(offset: Int, total: Int): String {
+        val pct = if (total > 0) offset.coerceIn(0, total) * 100.0 / total else 0.0
+        return String.format(Locale.getDefault(), "%.1f%%", pct)
     }
 
 }

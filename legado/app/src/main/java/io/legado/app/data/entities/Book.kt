@@ -469,7 +469,10 @@ data class Book(
         var playSpeed: Float = 1.0f,     //音频播放速度
         var txtOffset: Int? = null,      // TXT 标准偏移
         var txtTotalLength: Int? = null,
-        var txtNormalizeVersion: Int? = null
+        var txtNormalizeVersion: Int? = null,
+        var txtContentHash: String? = null,
+        var txtStatus: String? = null,
+        var txtSyncState: String? = null
     ) : Parcelable
 
     class Converters {

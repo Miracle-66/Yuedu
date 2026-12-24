@@ -90,6 +90,26 @@ interface BookDao {
     @Query("select * from books where originName = :fileName")
     fun getBookByFileName(fileName: String): Book?
 
+    @Query(
+        """
+        select * from books
+        where type & ${BookType.local} > 0
+        and lower(originName) like '%.txt'
+        order by durChapterTime desc limit 1
+        """
+    )
+    fun getLastReadLocalTxt(): Book?
+
+    @Query(
+        """
+        select * from books
+        where type & ${BookType.local} > 0
+        and lower(originName) like '%.txt'
+        order by durChapterTime desc
+        """
+    )
+    fun getAllLocalTxt(): List<Book>
+
     @Query("SELECT * FROM books WHERE bookUrl = :bookUrl")
     fun getBook(bookUrl: String): Book?
 

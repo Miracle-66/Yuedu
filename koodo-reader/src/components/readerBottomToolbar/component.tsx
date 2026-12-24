@@ -35,16 +35,35 @@ const ReaderBottomToolbar = (props: ReaderBottomToolbarProps) => {
     isEntered: false,
   });
 
+  const saveNativePosition = (position: any) => {
+    const existing = ConfigService.getObjectConfig(
+      currentBook.key,
+      "recordLocation",
+      {}
+    );
+    const merged: any = { ...position };
+    for (const key of [
+      "txtOffset",
+      "txtTotalLength",
+      "txtContentHash",
+      "txtNormalizeVersion",
+    ]) {
+      if (existing[key] !== undefined) {
+        merged[key] = existing[key];
+      }
+    }
+    ConfigService.setObjectConfig(currentBook.key, merged, "recordLocation");
+  };
+
   const handleSaveLocation = () => {
     if (!htmlBook) return;
-    const position = htmlBook.rendition.getPosition();
-    ConfigService.setObjectConfig(currentBook.key, position, "recordLocation");
+    saveNativePosition(htmlBook.rendition.getPosition());
   };
 
   const handleLocation = () => {
     if (!htmlBook) return;
     const position = htmlBook.rendition.getPosition();
-    ConfigService.setObjectConfig(currentBook.key, position, "recordLocation");
+    saveNativePosition(position);
     handleCurrentChapter(position.chapterTitle);
 
     scrollContents(position.chapterTitle, position.chapterHref);

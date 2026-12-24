@@ -821,6 +821,24 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
             appCtx.putPrefBoolean(PreferKey.welcomeShowIconDark, value)
         }
 
+    var txtSyncBaseUrl
+        get() = appCtx.getPrefString(PreferKey.txtSyncBaseUrl, "")
+        set(value) {
+            appCtx.putPrefString(PreferKey.txtSyncBaseUrl, value)
+        }
+
+    var txtSyncToken
+        get() = appCtx.getPrefString(PreferKey.txtSyncToken, "")
+        set(value) {
+            appCtx.putPrefString(PreferKey.txtSyncToken, value)
+        }
+
+    var txtSyncDeviceId
+        get() = appCtx.getPrefString(PreferKey.txtSyncDeviceId, "")
+        set(value) {
+            appCtx.putPrefString(PreferKey.txtSyncDeviceId, value)
+        }
+
     val autoUpdateVariant get() = appCtx.getPrefBoolean("autoUpdateVariant", true)
 }
 

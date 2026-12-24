@@ -3,12 +3,14 @@ import BookUtil from "../file/bookUtil";
 import {
   TxtSourceMap,
   buildTxtSourceMap,
+  contentHashV1,
   getCanonicalOffsetAtRawStart,
 } from "./txtLocation";
 
 interface TxtSourceData {
   rawText: string;
   sourceMap: TxtSourceMap;
+  contentHash: string;
 }
 
 let cachedSource: { cacheKey: string; data: TxtSourceData } | null = null;
@@ -39,6 +41,7 @@ export async function loadTxtSource(book: BookModel) {
   const data: TxtSourceData = {
     rawText,
     sourceMap: buildTxtSourceMap(rawText),
+    contentHash: await contentHashV1(rawText),
   };
   cachedSource = { cacheKey, data };
   return data;
@@ -61,6 +64,7 @@ export function getCachedTxtCanonicalOffset(
   return {
     offset,
     totalLength: cachedSource.data.sourceMap.totalLength,
+    contentHash: cachedSource.data.contentHash,
   };
 }
 

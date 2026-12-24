@@ -77,5 +77,19 @@ class TxtLocationTest {
             2,
             TxtLocation.locateNormalizedSnippet("甲乙甲乙甲", "甲乙", hint = 3)
         )
+        assertNull(TxtLocation.locateNormalizedSnippet("甲乙甲乙甲", "甲乙"))
+        assertNull(TxtLocation.locateNormalizedSnippet("甲乙甲乙甲", "甲乙", hint = 1))
+    }
+
+    @Test
+    fun strictDecodeRejectsMalformedBytes() {
+        val text = "甲𠀀乙"
+        assertEquals(
+            text,
+            TxtLocation.strictDecode(text.toByteArray(Charsets.UTF_8), Charsets.UTF_8)
+        )
+        assertNull(
+            TxtLocation.strictDecode(byteArrayOf(0xC3.toByte(), 0x28), Charsets.UTF_8)
+        )
     }
 }

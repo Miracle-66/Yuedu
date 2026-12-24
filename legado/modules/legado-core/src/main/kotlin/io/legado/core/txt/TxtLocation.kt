@@ -1,5 +1,9 @@
 package io.legado.core.txt
 
+import java.nio.ByteBuffer
+import java.nio.charset.CharacterCodingException
+import java.nio.charset.Charset
+import java.nio.charset.CodingErrorAction
 import java.security.MessageDigest
 
 object TxtLocation {
@@ -134,18 +138,43 @@ object TxtLocation {
         var searchFrom = from.coerceAtLeast(0)
         var best = -1
         var bestDistance = Int.MAX_VALUE
+        var matchCount = 0
+        var tied = false
         while (searchFrom + needle.length <= end) {
             val index = canonicalText.indexOf(needle, searchFrom)
             if (index < 0 || index + needle.length > end) break
-            if (hint < 0) return index
-            val distance = kotlin.math.abs(index - hint)
-            if (distance < bestDistance) {
+            if (hint < 0) {
+                matchCount++
+                if (matchCount > 1) return null
                 best = index
-                bestDistance = distance
+            } else {
+                val distance = kotlin.math.abs(index - hint)
+                if (distance < bestDistance) {
+                    best = index
+                    bestDistance = distance
+                    tied = false
+                } else if (distance == bestDistance) {
+                    tied = true
+                }
             }
             searchFrom = index + 1
         }
-        return if (best >= 0) best else null
+        return when {
+            hint < 0 -> if (matchCount == 1) best else null
+            tied || best < 0 -> null
+            else -> best
+        }
+    }
+
+    fun strictDecode(bytes: ByteArray, charset: Charset): String? {
+        return try {
+            val decoder = charset.newDecoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT)
+            decoder.decode(ByteBuffer.wrap(bytes)).toString()
+        } catch (_: CharacterCodingException) {
+            null
+        }
     }
 
     fun contentHashV1(rawText: String): String {
@@ -154,5 +183,139 @@ object TxtLocation {
         return digest.joinToString("") { byte ->
             (byte.toInt() and 0xff).toString(16).padStart(2, '0')
         }
+    }
+
+    data class TextRule(
+        val id: String,
+        val priority: Int,
+        val target: String,
+        val find: String,
+        val put: String
+    )
+
+    data class TextPatch(
+        val from: Int,
+        val to: Int,
+        val original: String,
+        val replacement: String,
+        val rule: String
+    )
+
+    fun compileBody(raw: String, rules: List<TextRule>): List<TextPatch> {
+        val patches = mutableListOf<TextPatch>()
+        val ids = mutableSetOf<String>()
+        val ordered = rules.sortedWith(
+            compareBy({ it.priority }, { it.id })
+        )
+        for (r in ordered) {
+            if (
+                r.id.isBlank() ||
+                !r.id.matches(Regex("^[a-z0-9-]+$")) ||
+                !ids.add(r.id) ||
+                r.target != "body" ||
+                r.find.isEmpty() ||
+                r.put.contains('\r') ||
+                r.put.contains('\n') ||
+                r.find.contains('\r') ||
+                r.find.contains('\n')
+            ) {
+                throw IllegalArgumentException("unsupported rule")
+            }
+            var i = 0
+            while (i >= 0 && i < raw.length) {
+                i = raw.indexOf(r.find, i)
+                if (i < 0) break
+                val to = i + r.find.length
+                assertBoundary(raw, i)
+                assertBoundary(raw, to)
+                if (patches.none { it.from < to && i < it.to }) {
+                    patches.add(
+                        TextPatch(
+                            from = i,
+                            to = to,
+                            original = r.find,
+                            replacement = r.put,
+                            rule = r.id
+                        )
+                    )
+                }
+                i = to
+            }
+        }
+        return patches.sortedBy { it.from }
+    }
+
+    fun applyApproved(raw: String, approved: List<TextPatch>): String {
+        var cursor = 0
+        val chunks = StringBuilder()
+        for (p in approved.sortedBy { it.from }) {
+            assertBoundary(raw, p.from)
+            assertBoundary(raw, p.to)
+            if (
+                p.from < cursor ||
+                p.to <= p.from ||
+                raw.substring(p.from, p.to) != p.original
+            ) {
+                throw IllegalArgumentException("Stale or overlapping patch")
+            }
+            chunks.append(raw, cursor, p.from)
+            chunks.append(p.replacement)
+            cursor = p.to
+        }
+        chunks.append(raw, cursor, raw.length)
+        return chunks.toString()
+    }
+
+    data class PointResult(val raw: Int, val status: String)
+    data class AnchorResult(val offset: Int, val status: String)
+    sealed class RangeResult {
+        data class Exact(val lo: Int, val hi: Int) : RangeResult()
+        object Review : RangeResult()
+    }
+
+    data class EditionMap(
+        val next: String,
+        val point: (Int) -> PointResult,
+        val anchor: (Int) -> AnchorResult,
+        val range: (Int, Int) -> RangeResult
+    )
+
+    fun editionMap(raw: String, approved: List<TextPatch>): EditionMap {
+        val patches = approved.sortedBy { it.from }
+        val next = applyApproved(raw, patches)
+        if (normalizeV1(next).isEmpty()) {
+            throw IllegalArgumentException("empty result")
+        }
+        fun point(i: Int): PointResult {
+            assertBoundary(raw, i)
+            var delta = 0
+            for (p in patches) {
+                if (i < p.from) break
+                if (i < p.to) {
+                    return PointResult(p.from + delta, "review")
+                }
+                delta += p.replacement.length - (p.to - p.from)
+            }
+            return PointResult(i + delta, "exact")
+        }
+        fun anchor(offset: Int): AnchorResult {
+            val mapped = point(toRawOffset(raw, offset))
+            return AnchorResult(toCanonicalOffset(next, mapped.raw), mapped.status)
+        }
+        fun range(lo: Int, hi: Int): RangeResult {
+            if (hi <= lo) {
+                throw IllegalArgumentException("nonempty selection required")
+            }
+            val a = toRawOffset(raw, lo)
+            val b = toRawOffset(raw, hi)
+            if (patches.any { it.from < b && a < it.to }) {
+                return RangeResult.Review
+            }
+            return RangeResult.Exact(
+                lo = toCanonicalOffset(next, point(a).raw),
+                hi = toCanonicalOffset(next, point(b).raw)
+            )
+        }
+        return EditionMap(next, ::point, ::anchor, ::range)
     }
 }

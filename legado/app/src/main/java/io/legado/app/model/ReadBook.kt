@@ -1,5 +1,6 @@
 package io.legado.app.model
 
+import io.legado.app.R
 import io.legado.app.constant.AppLog
 import io.legado.app.constant.EventBus
 import io.legado.app.constant.PageAnim.scrollPageAnim
@@ -27,6 +28,12 @@ import io.legado.app.help.globalExecutor
 import io.legado.app.model.localBook.TextFile
 import io.legado.app.model.localBook.TxtCanonicalLocator
 import io.legado.core.txt.TxtLocation
+import io.legado.core.txt.TxtProgressSync
+import io.legado.core.txt.TxtSyncConfig
+import io.legado.core.txt.TxtSyncInput
+import io.legado.core.txt.TxtSyncPendingRemote
+import io.legado.core.txt.TxtSyncRecord
+import io.legado.core.txt.TxtSyncState
 import io.legado.app.model.webBook.WebBook
 import io.legado.app.service.BaseReadAloudService
 import io.legado.app.service.CacheBookService
@@ -74,6 +81,17 @@ object ReadBook : CoroutineScope by MainScope() {
     var prevTextChapter: TextChapter? = null
     var curTextChapter: TextChapter? = null
     var nextTextChapter: TextChapter? = null
+
+    private data class PendingTxtRestore(
+        val bookUrl: String,
+        val chapterIndex: Int,
+        val snippet: String,
+        val originalChapterIndex: Int,
+        val originalChapterPos: Int
+    )
+
+    private var pendingTxtRestore: PendingTxtRestore? = null
+    private var pendingTxtRestoreFallback: Pair<Int, Int>? = null
     var bookSource: BookSource? = null
     var msg: String? = null
     private val loadingChapters = arrayListOf<Int>()
@@ -97,9 +115,17 @@ object ReadBook : CoroutineScope by MainScope() {
     val downloadScope = CoroutineScope(SupervisorJob() + IO)
     val preDownloadSemaphore = Semaphore(2)
     val executor = globalExecutor
+    private val txtSyncRunning = ConcurrentHashMap.newKeySet<String>()
+    private val txtSyncLastStart = ConcurrentHashMap<String, Long>()
+    private val txtSyncRetryJobs = ConcurrentHashMap<String, Job>()
+    private val txtSyncScope = CoroutineScope(SupervisorJob() + IO)
+    private val txtStateLock = Any()
 
     fun resetData(book: Book) {
         releaseAndCancel()
+        pendingTxtRestore = null
+        pendingTxtRestoreFallback = null
+        TxtCanonicalLocator.clear()
         ReadBook.book = book
         readRecord.bookName = book.name
         readRecord.readTime = appDb.readRecordDao.getReadTime(book.name) ?: 0
@@ -137,7 +163,12 @@ object ReadBook : CoroutineScope by MainScope() {
         } else {
             chapterSize
         }
-        if (durChapterIndex != book.durChapterIndex) {
+        val pending = pendingTxtRestore
+        if (pending != null && pending.bookUrl == book.bookUrl) {
+            durChapterIndex = pending.chapterIndex
+            durChapterPos = 0
+            clearTextChapter()
+        } else if (durChapterIndex != book.durChapterIndex) {
             durChapterIndex = book.durChapterIndex
             durChapterPos = book.durChapterPos
             clearTextChapter()
@@ -193,6 +224,79 @@ object ReadBook : CoroutineScope by MainScope() {
             if (AppConfig.readBarStyleFollowPage) {
                 postEvent(EventBus.UPDATE_READ_ACTION_BAR, true)
             }
+        }
+    }
+
+    suspend fun prepareTxtRestore(book: Book) {
+        if (!book.isLocalTxt) return
+        val config = book.readConfig ?: return
+        val offset = config.txtOffset ?: return
+        if (config.txtStatus != null && config.txtStatus != "resolved") {
+            AppLog.put("TXT恢复跳过: status=${config.txtStatus}")
+            return
+        }
+        if (config.txtNormalizeVersion != null &&
+            config.txtNormalizeVersion != TxtLocation.NORMALIZE_VERSION
+        ) {
+            AppLog.put("TXT恢复跳过: version=${config.txtNormalizeVersion}")
+            return
+        }
+        val snapshot = withContext(IO) { TxtCanonicalLocator.getSnapshot(book) } ?: return
+        val total = config.txtTotalLength
+        if (total != null && total != snapshot.sourceMap.totalLength) {
+            AppLog.put("TXT恢复跳过: total=$total/${snapshot.sourceMap.totalLength}")
+            return
+        }
+        val hash = config.txtContentHash
+        if (hash != null && hash != snapshot.contentHash) {
+            AppLog.put("TXT恢复跳过: hash mismatch")
+            return
+        }
+        val target = withContext(IO) {
+            TxtCanonicalLocator.findChapterForOffset(book, offset)
+        } ?: run {
+            AppLog.put("TXT恢复失败: 未找到章节 offset=$offset")
+            return
+        }
+        pendingTxtRestore = PendingTxtRestore(
+            bookUrl = book.bookUrl,
+            chapterIndex = target.chapterIndex,
+            snippet = target.snippet,
+            originalChapterIndex = durChapterIndex,
+            originalChapterPos = durChapterPos
+        )
+        durChapterIndex = target.chapterIndex
+        durChapterPos = 0
+    }
+
+    private fun applyPendingTxtRestore(textChapter: TextChapter, chapterIndex: Int) {
+        val pending = pendingTxtRestore ?: return
+        if (pending.bookUrl != book?.bookUrl || pending.chapterIndex != chapterIndex) {
+            return
+        }
+        pendingTxtRestore = null
+        val displayText = textChapter.getContent()
+        val normalized = TxtLocation.normalizeV1(displayText)
+        val normalizedIndex = TxtLocation.locateNormalizedSnippet(
+            normalized,
+            pending.snippet
+        ) ?: run {
+            AppLog.put("TXT恢复失败: 正文未找到片段 chapter=$chapterIndex snippet=${pending.snippet}")
+            pendingTxtRestoreFallback = pending.originalChapterIndex to pending.originalChapterPos
+            scheduleTxtRestoreFallback()
+            return
+        }
+        val displayIndex = TxtLocation.toRawOffset(displayText, normalizedIndex)
+        val pageIndex = textChapter.getPageIndexByCharIndex(displayIndex)
+        durChapterPos = textChapter.getReadLength(pageIndex)
+    }
+
+    private fun scheduleTxtRestoreFallback() {
+        val fallback = pendingTxtRestoreFallback ?: return
+        pendingTxtRestoreFallback = null
+        Coroutine.async(this, Main) {
+            delay(150)
+            openChapter(fallback.first, fallback.second)
         }
     }
 
@@ -743,6 +847,7 @@ object ReadBook : CoroutineScope by MainScope() {
                         }
                         callBack?.onLayoutPageCompleted(index, page)
                     }
+                    applyPendingTxtRestore(textChapter, chapter.index)
                     if (upContent) callBack?.upContent(offset, !available && resetPageOffset)
                     curPageChanged()
                     callBack?.contentLoadFinish()
@@ -831,6 +936,7 @@ object ReadBook : CoroutineScope by MainScope() {
                         }
                         callBack?.onLayoutPageCompleted(index, page)
                     }
+                    applyPendingTxtRestore(textChapter, chapter.index)
                     if (upContent) callBack?.upContent(offset, !available && resetPageOffset)
                     curPageChanged()
                     callBack?.contentLoadFinish()
@@ -910,28 +1016,39 @@ object ReadBook : CoroutineScope by MainScope() {
 
     fun saveRead(pageChanged: Boolean = false) {
         val book = book ?: return
-        val pageSnippet = if (book.isLocalTxt) {
-            val page = curTextChapter?.getPageByReadPos(durChapterPos)
+        val chapterIndex = durChapterIndex
+        val chapterPos = durChapterPos
+        val durTime = System.currentTimeMillis()
+        val isLocalTxt = book.isLocalTxt
+        val pageSnippet = if (isLocalTxt) {
+            val page = curTextChapter?.getPageByReadPos(chapterPos)
             val text = page?.text
             if (page == null || text.isNullOrEmpty()) {
                 null
             } else {
-                val start = (durChapterPos - page.chapterPosition).coerceIn(0, text.length)
-                text.substring(start, minOf(text.length, start + 64))
+                var start = (chapterPos - page.chapterPosition).coerceIn(0, text.length)
+                if (start in 1 until text.length && Character.isLowSurrogate(text[start])) {
+                    start--
+                }
+                var end = minOf(text.length, start + 64)
+                if (end in 1 until text.length && Character.isHighSurrogate(text[end - 1])) {
+                    end--
+                }
+                text.substring(start, end)
             }
         } else {
             null
         }
+        val previousOffset = if (isLocalTxt) book.config.txtOffset ?: -1 else -1
         executor.execute {
             kotlin.runCatching {
                 book.lastCheckCount = 0
-                val durTime = System.currentTimeMillis()
                 book.durChapterTime = durTime
-                val chapterChanged = book.durChapterIndex != durChapterIndex
-                book.durChapterIndex = durChapterIndex
-                book.durChapterPos = durChapterPos
+                val chapterChanged = book.durChapterIndex != chapterIndex
+                book.durChapterIndex = chapterIndex
+                book.durChapterPos = chapterPos
                 if (!pageChanged || chapterChanged) {
-                    appDb.bookChapterDao.getChapter(book.bookUrl, durChapterIndex)?.let {
+                    appDb.bookChapterDao.getChapter(book.bookUrl, chapterIndex)?.let {
                         book.durChapterTitle = it.getDisplayTitle(
                             ContentProcessor.get(book.name, book.origin).getTitleReplaceRules(),
                             book.getUseReplaceRule(),
@@ -940,20 +1057,618 @@ object ReadBook : CoroutineScope by MainScope() {
                         SourceCallBack.callBackBook(SourceCallBack.SAVE_READ, bookSource, book, it, durTime.toString())
                     }
                 }
-                if (pageSnippet != null) {
-                    val snapshot = TxtCanonicalLocator.getSnapshot(book)
-                    val offset = TxtCanonicalLocator.resolveOffset(book, pageSnippet)
-                    if (snapshot != null && offset != null) {
-                        book.config.txtOffset = offset
-                        book.config.txtTotalLength = snapshot.sourceMap.totalLength
-                        book.config.txtNormalizeVersion = TxtLocation.NORMALIZE_VERSION
-                    }
+                val resolution = if (pageSnippet != null && isLocalTxt) {
+                    runCatching {
+                        TxtCanonicalLocator.resolve(book, pageSnippet, previousOffset)
+                    }.onFailure {
+                        AppLog.put("更新 TXT 标准位置失败", it)
+                    }.getOrNull()
+                } else {
+                    null
                 }
-                book.update()
+                synchronized(txtStateLock) {
+                    if (pageSnippet != null) {
+                        if (resolution?.offset != null) {
+                            book.config.txtOffset = resolution.offset
+                            book.config.txtTotalLength = resolution.snapshot.sourceMap.totalLength
+                            book.config.txtNormalizeVersion = TxtLocation.NORMALIZE_VERSION
+                            book.config.txtContentHash = resolution.snapshot.contentHash
+                            book.config.txtStatus = "resolved"
+                        } else {
+                            book.config.txtStatus = "unresolved"
+                        }
+                    }
+                    if (isLocalTxt) {
+                        val storedConfig = appDb.bookDao.getBook(book.bookUrl)?.config
+                        if (resolution?.offset != null) {
+                            val syncState = TxtProgressSync.stateFromJson(
+                                storedConfig?.txtSyncState ?: book.config.txtSyncState
+                            )
+                            val nextState = TxtProgressSync.markLocal(
+                                syncState,
+                                TxtSyncInput(
+                                    contentHash = resolution.snapshot.contentHash,
+                                    offset = resolution.offset,
+                                    totalLength = resolution.snapshot.sourceMap.totalLength,
+                                    normalizeVersion = TxtLocation.NORMALIZE_VERSION,
+                                    bookKey = book.bookUrl
+                                )
+                            )
+                            book.config.txtSyncState = TxtProgressSync.stateToJson(nextState)
+                        } else if (storedConfig?.txtSyncState != null) {
+                            book.config.txtSyncState = storedConfig.txtSyncState
+                        }
+                    }
+                    book.update()
+                }
+                triggerTxtSync(book)
             }.onFailure {
                 AppLog.put("保存书籍阅读进度信息出错\n$it", it)
             }
         }
+    }
+
+    private fun triggerTxtSync(book: Book) {
+        if (!book.isLocalTxt) return
+        if (AppConfig.txtSyncBaseUrl.orEmpty().isBlank() ||
+            AppConfig.txtSyncToken.orEmpty().isBlank()
+        ) {
+            return
+        }
+        val now = System.currentTimeMillis()
+        val last = txtSyncLastStart[book.bookUrl] ?: 0L
+        val elapsed = now - last
+        if (elapsed < 15000) {
+            scheduleTxtSyncRetry(book.bookUrl, 15000 - elapsed)
+            return
+        }
+        if (!txtSyncRunning.add(book.bookUrl)) {
+            scheduleTxtSyncRetry(book.bookUrl, 15000 - elapsed)
+            return
+        }
+        txtSyncRetryJobs.remove(book.bookUrl)?.cancel()
+        txtSyncLastStart[book.bookUrl] = now
+        txtSyncScope.launch {
+            try {
+                val fresh = appDb.bookDao.getBook(book.bookUrl) ?: return@launch
+                syncTxtProgress(fresh)
+            } catch (e: Exception) {
+                AppLog.put("同步 TXT 进度失败", e)
+            } finally {
+                txtSyncRunning.remove(book.bookUrl)
+                val state = TxtProgressSync.stateFromJson(
+                    appDb.bookDao.getBook(book.bookUrl)?.config?.txtSyncState
+                )
+                if (state?.dirty == true && state.lastError == null) {
+                    scheduleTxtSyncRetry(book.bookUrl, 1000)
+                }
+            }
+        }
+    }
+
+    private fun scheduleTxtSyncRetry(bookUrl: String, delayMs: Long) {
+        if (txtSyncRetryJobs[bookUrl]?.isActive == true) return
+        txtSyncRetryJobs[bookUrl] = txtSyncScope.launch {
+            delay(delayMs.coerceAtLeast(500))
+            txtSyncRetryJobs.remove(bookUrl)
+            val fresh = appDb.bookDao.getBook(bookUrl) ?: return@launch
+            triggerTxtSync(fresh)
+        }
+    }
+
+    private fun mergeSyncOutcome(
+        latestState: TxtSyncState?,
+        outcomeState: TxtSyncState,
+        sentLocalSeq: Int
+    ): TxtSyncState {
+        if (latestState == null || latestState.localSeq == sentLocalSeq) {
+            return outcomeState
+        }
+        val baseRevision = outcomeState.baseRevision ?: latestState.baseRevision
+        val baseOffset = outcomeState.baseOffset ?: latestState.baseOffset
+        return latestState.copy(
+            baseRevision = baseRevision,
+            baseOffset = baseOffset,
+            inFlight = null,
+            pendingRemote = outcomeState.pendingRemote ?: latestState.pendingRemote,
+            lastError = outcomeState.lastError,
+            retryAt = outcomeState.retryAt,
+            lastSuccessAt = outcomeState.lastSuccessAt ?: latestState.lastSuccessAt,
+            dirty = baseOffset == null || latestState.localOffset != baseOffset
+        )
+    }
+
+    fun syncTxtProgress(book: Book? = this.book): TxtSyncState? {
+        val target = book ?: return null
+        if (!target.isLocalTxt) return null
+        val baseUrl = AppConfig.txtSyncBaseUrl.orEmpty().trim()
+        val token = AppConfig.txtSyncToken.orEmpty().trim()
+        if (baseUrl.isEmpty() || token.isEmpty()) return null
+        val state = synchronized(txtStateLock) {
+            val current = appDb.bookDao.getBook(target.bookUrl) ?: target
+            TxtProgressSync.stateFromJson(current.config.txtSyncState)
+        } ?: return null
+        val config = TxtSyncConfig(
+            baseUrl = baseUrl,
+            token = token,
+            deviceId = AppConfig.txtSyncDeviceId.orEmpty().ifBlank { "android" }
+        )
+        val outcome = TxtProgressSync.sync(config, state)
+        val outcomeState = outcome.state ?: return null
+        return synchronized(txtStateLock) {
+            val latest = appDb.bookDao.getBook(target.bookUrl) ?: target
+            val latestState = TxtProgressSync.stateFromJson(latest.config.txtSyncState)
+            val merged = mergeSyncOutcome(latestState, outcomeState, state.localSeq)
+            latest.config.txtSyncState = TxtProgressSync.stateToJson(merged)
+            latest.update()
+            this@ReadBook.book?.takeIf { it.bookUrl == latest.bookUrl }?.let {
+                it.config.txtSyncState = latest.config.txtSyncState
+            }
+            merged
+        }
+    }
+
+    data class TxtPullResult(
+        val applied: Boolean,
+        val status: String,
+        val error: String? = null
+    )
+
+    fun pullTxtProgress(book: Book? = this.book): TxtPullResult {
+        val target = book ?: return TxtPullResult(false, "error", "no_book")
+        if (!target.isLocalTxt) return TxtPullResult(false, "error", "not_txt")
+        val baseUrl = AppConfig.txtSyncBaseUrl.orEmpty().trim()
+        val token = AppConfig.txtSyncToken.orEmpty().trim()
+        if (baseUrl.isEmpty() || token.isEmpty()) {
+            return TxtPullResult(false, "error", "not_configured")
+        }
+        val state = synchronized(txtStateLock) {
+            val current = appDb.bookDao.getBook(target.bookUrl) ?: target
+            TxtProgressSync.stateFromJson(current.config.txtSyncState)
+        } ?: return TxtPullResult(false, "error", "no_state")
+        val config = TxtSyncConfig(
+            baseUrl = baseUrl,
+            token = token,
+            deviceId = AppConfig.txtSyncDeviceId.orEmpty().ifBlank { "android" }
+        )
+        val outcome = TxtProgressSync.pull(config, state)
+        val outcomeState = outcome.state ?: return TxtPullResult(false, "error", "protocol")
+        var applied = false
+        var finalError = outcomeState.lastError
+        synchronized(txtStateLock) {
+            val latest = appDb.bookDao.getBook(target.bookUrl) ?: target
+            val latestState = TxtProgressSync.stateFromJson(latest.config.txtSyncState)
+            val merged = mergeSyncOutcome(latestState, outcomeState, state.localSeq)
+            finalError = merged.lastError
+            latest.config.txtSyncState = TxtProgressSync.stateToJson(merged)
+            val record = outcome.record
+            if (record != null &&
+                (outcome.status == "remote" || outcome.status == "synced") &&
+                merged.baseOffset == record.offset &&
+                latestState?.localSeq == state.localSeq
+            ) {
+                latest.config.txtOffset = record.offset
+                latest.config.txtTotalLength = merged.totalLength
+                latest.config.txtNormalizeVersion = merged.normalizeVersion
+                latest.config.txtContentHash = merged.contentHash
+                latest.config.txtStatus = "resolved"
+                applied = true
+            }
+            latest.update()
+            this@ReadBook.book?.takeIf { it.bookUrl == latest.bookUrl }?.let {
+                it.config.txtOffset = latest.config.txtOffset
+                it.config.txtTotalLength = latest.config.txtTotalLength
+                it.config.txtNormalizeVersion = latest.config.txtNormalizeVersion
+                it.config.txtContentHash = latest.config.txtContentHash
+                it.config.txtStatus = latest.config.txtStatus
+                it.config.txtSyncState = latest.config.txtSyncState
+            }
+        }
+        return TxtPullResult(applied, outcome.status, finalError)
+    }
+
+    private fun resolveTxtSyncTarget(book: Book?): Book? {
+        val current = book ?: this.book
+        return if (current?.isLocalTxt == true) {
+            appDb.bookDao.getBook(current.bookUrl) ?: current
+        } else {
+            appDb.bookDao.getLastReadLocalTxt()
+        }
+    }
+
+    fun pullTxtProgressAsync(
+        book: Book? = this.book,
+        onConflict: ((Book, TxtSyncState) -> Unit)? = null
+    ) {
+        txtSyncScope.launch {
+            try {
+                val target = resolveTxtSyncTarget(book)
+                if (target == null) {
+                    withContext(Main) { appCtx.toastOnUi(R.string.txt_sync_no_book) }
+                    return@launch
+                }
+                if (AppConfig.txtSyncBaseUrl.orEmpty().isBlank() ||
+                    AppConfig.txtSyncToken.orEmpty().isBlank()
+                ) {
+                    withContext(Main) { appCtx.toastOnUi(R.string.txt_sync_not_configured) }
+                    return@launch
+                }
+                val conflict = pendingTxtConflict(target)
+                if (conflict != null) {
+                    withContext(Main) {
+                        if (onConflict != null) {
+                            onConflict(target, conflict)
+                        } else {
+                            appCtx.toastOnUi(R.string.txt_sync_pull_conflict)
+                        }
+                    }
+                    return@launch
+                }
+                val result = pullTxtProgress(target)
+                if (result.applied && this@ReadBook.book?.bookUrl == target.bookUrl) {
+                    val current = appDb.bookDao.getBook(target.bookUrl)
+                    if (current != null) {
+                        prepareTxtRestore(current)
+                        if (callBack != null) {
+                            withContext(Main) {
+                                clearTextChapter()
+                                callBack?.upContent()
+                                loadContent(resetPageOffset = true)
+                            }
+                        }
+                    }
+                }
+                val messageRes = when {
+                    result.applied || result.status == "remote" || result.status == "synced" ->
+                        R.string.txt_sync_pull_done
+                    result.status == "conflict" -> R.string.txt_sync_pull_conflict
+                    result.status == "auth_error" -> R.string.txt_sync_pull_auth
+                    result.status == "retry" || result.error == "network" ->
+                        R.string.txt_sync_pull_network
+                    result.status == "clean" -> R.string.txt_sync_pull_latest
+                    result.error == "not_configured" -> R.string.txt_sync_not_configured
+                    else -> R.string.txt_sync_pull_error
+                }
+                withContext(Main) { appCtx.toastOnUi(messageRes) }
+            } catch (e: Exception) {
+                AppLog.put("拉取 TXT 进度失败", e)
+                withContext(Main) { appCtx.toastOnUi(R.string.txt_sync_pull_error) }
+            }
+        }
+    }
+
+    data class TxtSyncDiff(
+        val bookUrl: String,
+        val bookName: String,
+        val localOffset: Int,
+        val remoteOffset: Int?,
+        val totalLength: Int,
+        val kind: String
+    )
+
+    data class TxtSyncReport(
+        val checked: Int,
+        val same: Int,
+        val applied: Int,
+        val uploaded: Int,
+        val conflicts: Int,
+        val failed: Int,
+        val authFailed: Boolean,
+        val error: String?,
+        val diffs: List<TxtSyncDiff>,
+        val appliedUrls: List<String> = emptyList()
+    )
+
+    private fun buildTxtSyncConfig(): TxtSyncConfig? {
+        val baseUrl = AppConfig.txtSyncBaseUrl.orEmpty().trim()
+        val token = AppConfig.txtSyncToken.orEmpty().trim()
+        if (baseUrl.isEmpty() || token.isEmpty()) return null
+        return TxtSyncConfig(
+            baseUrl = baseUrl,
+            token = token,
+            deviceId = AppConfig.txtSyncDeviceId.orEmpty().ifBlank { "android" }
+        )
+    }
+
+    fun syncAllTxtBooksAsync(mode: String, onResult: (TxtSyncReport) -> Unit) {
+        txtSyncScope.launch {
+            val report = try {
+                syncAllTxtBooksInternal(mode)
+            } catch (e: Exception) {
+                AppLog.put("TXT 批量同步失败", e)
+                TxtSyncReport(0, 0, 0, 0, 0, 1, false, "exception", emptyList())
+            }
+            if (report.appliedUrls.isNotEmpty()) {
+                val memUrl = this@ReadBook.book?.bookUrl
+                if (memUrl != null && memUrl in report.appliedUrls) {
+                    appDb.bookDao.getBook(memUrl)?.let { prepareTxtRestore(it) }
+                }
+            }
+            withContext(Main) { onResult(report) }
+        }
+    }
+
+    private fun syncAllTxtBooksInternal(mode: String): TxtSyncReport {
+        val config = buildTxtSyncConfig()
+            ?: return TxtSyncReport(0, 0, 0, 0, 0, 0, false, "not_configured", emptyList())
+        val books = appDb.bookDao.getAllLocalTxt()
+        val diffs = mutableListOf<TxtSyncDiff>()
+        val appliedUrls = mutableListOf<String>()
+        var checked = 0
+        var same = 0
+        var applied = 0
+        var uploaded = 0
+        var conflicts = 0
+        var failed = 0
+        var authFailed = false
+        for (book in books) {
+            val fresh = appDb.bookDao.getBook(book.bookUrl) ?: book
+            val state = TxtProgressSync.stateFromJson(fresh.config.txtSyncState) ?: continue
+            if (state.contentHash.isBlank()) continue
+            checked++
+            val cloud = TxtProgressSync.check(config, state)
+            when (cloud.status) {
+                "auth_error" -> {
+                    failed++
+                    authFailed = true
+                    break
+                }
+                "retry", "error" -> failed++
+                "not_uploaded" -> {
+                    diffs.add(
+                        TxtSyncDiff(
+                            fresh.bookUrl,
+                            fresh.name,
+                            state.localOffset,
+                            null,
+                            state.totalLength,
+                            "local_only"
+                        )
+                    )
+                    if (mode == "sync") {
+                        val after = syncTxtProgress(fresh)
+                        when {
+                            after != null && !after.dirty -> uploaded++
+                            after?.pendingRemote != null -> conflicts++
+                            else -> failed++
+                        }
+                    }
+                }
+                "remote" -> {
+                    val remote = cloud.record
+                    if (remote == null) {
+                        failed++
+                        continue
+                    }
+                    val total = if (remote.totalLength > 0) remote.totalLength else state.totalLength
+                    if (state.localOffset == remote.offset) {
+                        same++
+                        if (mode != "check" && state.baseRevision != remote.revision) {
+                            pullTxtProgress(fresh)
+                        }
+                        continue
+                    }
+                    val localChanged = state.dirty || state.baseRevision == null
+                    val remoteSameAsBase =
+                        state.baseRevision != null && state.baseRevision == remote.revision
+                    when {
+                        !localChanged -> {
+                            diffs.add(
+                                TxtSyncDiff(
+                                    fresh.bookUrl, fresh.name, state.localOffset,
+                                    remote.offset, total, "different"
+                                )
+                            )
+                            if (mode == "sync" || mode == "apply_remote") {
+                                if (applyRemoteProgress(fresh.bookUrl, remote) != null) {
+                                    applied++
+                                    appliedUrls.add(fresh.bookUrl)
+                                } else {
+                                    failed++
+                                }
+                            }
+                        }
+                        remoteSameAsBase -> {
+                            diffs.add(
+                                TxtSyncDiff(
+                                    fresh.bookUrl, fresh.name, state.localOffset,
+                                    remote.offset, total, "local_newer"
+                                )
+                            )
+                            when (mode) {
+                                "sync" -> {
+                                    val after = syncTxtProgress(fresh)
+                                    when {
+                                        after != null && !after.dirty -> uploaded++
+                                        after?.pendingRemote != null -> conflicts++
+                                        else -> failed++
+                                    }
+                                }
+                                "apply_remote" -> {
+                                    if (applyRemoteProgress(fresh.bookUrl, remote) != null) {
+                                        applied++
+                                        appliedUrls.add(fresh.bookUrl)
+                                    } else {
+                                        failed++
+                                    }
+                                }
+                            }
+                        }
+                        else -> {
+                            diffs.add(
+                                TxtSyncDiff(
+                                    fresh.bookUrl, fresh.name, state.localOffset,
+                                    remote.offset, total, "conflict"
+                                )
+                            )
+                            if (mode == "apply_remote") {
+                                if (applyRemoteProgress(fresh.bookUrl, remote) != null) {
+                                    applied++
+                                    appliedUrls.add(fresh.bookUrl)
+                                } else {
+                                    failed++
+                                }
+                            } else {
+                                conflicts++
+                                if (mode == "sync") {
+                                    stageTxtConflict(fresh, remote)
+                                }
+                            }
+                        }
+                    }
+                }
+                else -> failed++
+            }
+        }
+        return TxtSyncReport(
+            checked, same, applied, uploaded, conflicts, failed, authFailed,
+            null, diffs, appliedUrls
+        )
+    }
+
+    private fun applyRemoteProgress(bookUrl: String, remote: TxtSyncRecord): Book? {
+        var updated: Book? = null
+        synchronized(txtStateLock) {
+            val latest = appDb.bookDao.getBook(bookUrl) ?: return@synchronized
+            val state = TxtProgressSync.stateFromJson(latest.config.txtSyncState)
+                ?: return@synchronized
+            val merged = state.copy(
+                localOffset = remote.offset,
+                totalLength = if (remote.totalLength > 0) remote.totalLength else state.totalLength,
+                baseRevision = remote.revision,
+                baseOffset = remote.offset,
+                dirty = false,
+                pendingRemote = null,
+                inFlight = null,
+                lastError = null,
+                retryAt = null,
+                lastSuccessAt = System.currentTimeMillis()
+            )
+            latest.config.txtSyncState = TxtProgressSync.stateToJson(merged)
+            latest.config.txtOffset = remote.offset
+            latest.config.txtTotalLength = merged.totalLength
+            latest.config.txtNormalizeVersion = merged.normalizeVersion
+            latest.config.txtContentHash = merged.contentHash
+            latest.config.txtStatus = "resolved"
+            latest.update()
+            this@ReadBook.book?.takeIf { it.bookUrl == latest.bookUrl }?.let {
+                it.config.txtOffset = latest.config.txtOffset
+                it.config.txtTotalLength = latest.config.txtTotalLength
+                it.config.txtNormalizeVersion = latest.config.txtNormalizeVersion
+                it.config.txtContentHash = latest.config.txtContentHash
+                it.config.txtStatus = latest.config.txtStatus
+                it.config.txtSyncState = latest.config.txtSyncState
+            }
+            updated = latest
+        }
+        return updated
+    }
+
+    private fun stageTxtConflict(book: Book, remote: TxtSyncRecord) {
+        synchronized(txtStateLock) {
+            val latest = appDb.bookDao.getBook(book.bookUrl) ?: book
+            val state = TxtProgressSync.stateFromJson(latest.config.txtSyncState) ?: return
+            if (state.localOffset == remote.offset) return
+            val staged = state.copy(
+                pendingRemote = TxtSyncPendingRemote(remote, state.localOffset),
+                lastError = "conflict"
+            )
+            latest.config.txtSyncState = TxtProgressSync.stateToJson(staged)
+            latest.update()
+            this@ReadBook.book?.takeIf { it.bookUrl == latest.bookUrl }?.let {
+                it.config.txtSyncState = latest.config.txtSyncState
+            }
+        }
+    }
+
+    fun pendingTxtConflict(book: Book? = this.book): TxtSyncState? {
+        val target = book ?: return null
+        if (!target.isLocalTxt) return null
+        val json = synchronized(txtStateLock) {
+            appDb.bookDao.getBook(target.bookUrl)?.config?.txtSyncState
+        } ?: target.config.txtSyncState
+        return TxtProgressSync.stateFromJson(json)?.takeIf { it.pendingRemote != null }
+    }
+
+    fun resolveTxtConflictAsync(choice: String, book: Book? = this.book) {
+        val target = book ?: resolveTxtSyncTarget(null) ?: return
+        txtSyncScope.launch {
+            try {
+                val appliedRemote = resolveTxtConflict(choice, target)
+                if (appliedRemote && this@ReadBook.book?.bookUrl == target.bookUrl) {
+                    val current = appDb.bookDao.getBook(target.bookUrl)
+                    if (current != null) {
+                        prepareTxtRestore(current)
+                        if (callBack != null) {
+                            withContext(Main) {
+                                clearTextChapter()
+                                callBack?.upContent()
+                                loadContent(resetPageOffset = true)
+                            }
+                        }
+                    }
+                }
+                val messageRes = if (pendingTxtConflict(target) != null) {
+                    R.string.txt_sync_pull_error
+                } else if (choice == "remote") {
+                    R.string.txt_sync_conflict_remote_done
+                } else {
+                    R.string.txt_sync_conflict_local_done
+                }
+                withContext(Main) { appCtx.toastOnUi(messageRes) }
+            } catch (e: Exception) {
+                AppLog.put("解决 TXT 同步冲突失败", e)
+                withContext(Main) { appCtx.toastOnUi(R.string.txt_sync_pull_error) }
+            }
+        }
+    }
+
+    fun resolveTxtConflict(choice: String, book: Book? = this.book): Boolean {
+        val target = book ?: return false
+        if (!target.isLocalTxt) return false
+        var appliedRemote = false
+        var shouldSync = false
+        synchronized(txtStateLock) {
+            val latest = appDb.bookDao.getBook(target.bookUrl) ?: target
+            val state = TxtProgressSync.stateFromJson(latest.config.txtSyncState) ?: return false
+            val pending = state.pendingRemote ?: return false
+            val resolved = TxtProgressSync.resolveConflict(state, choice) ?: return false
+            val finalState = if (choice == "remote") {
+                resolved.copy(totalLength = pending.record.totalLength)
+            } else {
+                resolved
+            }
+            latest.config.txtSyncState = TxtProgressSync.stateToJson(finalState)
+            if (choice == "remote") {
+                latest.config.txtOffset = pending.record.offset
+                latest.config.txtTotalLength = pending.record.totalLength
+                latest.config.txtNormalizeVersion = finalState.normalizeVersion
+                latest.config.txtContentHash = finalState.contentHash
+                latest.config.txtStatus = "resolved"
+                appliedRemote = true
+            } else {
+                shouldSync = finalState.dirty
+            }
+            latest.update()
+            this@ReadBook.book?.takeIf { it.bookUrl == latest.bookUrl }?.let {
+                it.config.txtOffset = latest.config.txtOffset
+                it.config.txtTotalLength = latest.config.txtTotalLength
+                it.config.txtNormalizeVersion = latest.config.txtNormalizeVersion
+                it.config.txtContentHash = latest.config.txtContentHash
+                it.config.txtStatus = latest.config.txtStatus
+                it.config.txtSyncState = latest.config.txtSyncState
+            }
+        }
+        if (shouldSync) {
+            txtSyncScope.launch {
+                try {
+                    syncTxtProgress(target)
+                } catch (e: Exception) {
+                    AppLog.put("同步 TXT 进度失败", e)
+                }
+            }
+        }
+        return appliedRemote
     }
 
     /**

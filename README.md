@@ -4,7 +4,7 @@
 
 基于 **Windows 精简版 Koodo Reader** 与 **Android 修改版 Legado（阅读 Sigma）** 的个人阅读项目。以长篇中文 TXT 为主，目标是离线可读、跨端续读、正文不上云，并在不增加常驻负担的前提下提供小说阅读工具。
 
-> **当前阶段：Koodo 已完成 `txt-v1` 位置捕获／恢复并通过桌面端初步实测，Legado 已接入保存侧锚点定位；双端互验、状态机与新的同步服务、局域网传书尚未实现。** 本文依据 2026-12-23 的设计包、12 月 22 日和 23 日进度记录及当前源码整理。设计目标不代表已交付功能；历史验证结果不代表本次重新验收。
+> **当前阶段：已按 V3 手册完成两端 `txt-v1` 位置捕获／恢复、清洗规则版本映射、本地最小进度服务及 Koodo 同步队列端到端验证；Legado 恢复链路已编译通过但尚未真机验证，Legado 同步客户端与局域网传书仍待实现。** 本文依据 V3／V2 设计包、12 月 22-24 日进度记录及当前源码整理。设计目标不代表已交付功能；历史验证结果不代表本次重新验收。
 
 ## 1. 项目目标与边界
 
@@ -42,24 +42,30 @@
 ### 已完成的 TXT 坐标基础
 
 - Koodo 新增 `src/utils/reader/txtLocation.ts`，提供 `normalizeV1`、UTF-16 边界校验、`toRawOffset` / `toCanonicalOffset` 和 `contentHashV1`。
-- Legado 在纯 JVM 模块 `modules/legado-core` 中新增等价的 `io.legado.core.txt.TxtLocation`，包含 `buildTxtSourceMap`、标准偏移／原始行起始偏移双向查询和 `locateNormalizedSnippet`，使用与 Koodo 相同的样例和哈希预期。
-- 2026-12-23 验证：Koodo `txtLocation.test.ts` 4 项通过，`tsc --noEmit` 通过；Legado `TxtLocationTest` 5 项通过。
+- Legado 在纯 JVM 模块 `modules/legado-core` 中新增等价的 `io.legado.core.txt.TxtLocation`，包含 `buildTxtSourceMap`、标准偏移／原始行起始偏移双向查询、`locateNormalizedSnippet` 和 V3 `compileBody`/`editionMap`，使用与 Koodo 相同的样例和哈希预期。
+- 2026-12-23 验证：Koodo `txtLocation.test.ts` 4 项通过、`v3-mapping.test.ts` 8 项通过，`tsc --noEmit` 通过；Legado `TxtLocationTest` 5 项通过、`V3MappingTest` 5 项通过。
 - kookit 引擎源码已位于工作区 `kookit/`：`textProcessor.ts` 为 TXT 标题／正文块写入 `data-kookit-raw-start`（原始文本 UTF-16 偏移），`navigationUtil.ts` 的 `handleRecord` 将当前可见块偏移记录为 `tempLocation.txtRawStart`；切片解析与整篇解析的偏移保持一致。超长文件切片支持 `txtRawStart` 提示直接定位目标行，kookit `textProcessor`／`txtSourceMap` 测试共 6 项通过。
 - Koodo 宿主新增 `src/utils/reader/txtSource.ts`，缓存当前 TXT 原文并构建行起始索引；`viewer` 的 `handleLocation` 将 `txtRawStart` 映射为 `recordLocation` 中的 `txtOffset`、`txtNormalizeVersion`、`txtTotalLength`，并用序号与 `txtRawStart` 校验防止迟到结果覆盖新位置。
 - 恢复基础已加入：kookit `makeHtmlBook` 在 `book.txtChapterRawStarts` 中保留各章节原始偏移，`TxtRender.goToTxtRawOffset(rawStart)` 可加载对应章节并调用 `handleScrollPosition` 的 `txtRaw` 定位分支；Koodo 宿主新增 `getRawStartAtCanonicalOffset` 将标准偏移转回原文行起始偏移。
-- 恢复流程已接入 Koodo Viewer：`handleRest` 在未启用 KOReader xpath 优先恢复时，读取 `recordLocation.txtOffset`，校验 `txtNormalizeVersion` 和 `txtTotalLength` 后调用 `goToTxtRawOffset`；引擎不支持、内容不匹配或定位失败时回退原有 `goToPosition`。
+- 恢复流程已接入 Koodo Viewer：`handleRest` 在未启用 KOReader xpath 优先恢复时，读取 `recordLocation.txtOffset`，校验 `txtNormalizeVersion` 和 `txtTotalLength` 后调用 `goToTxtRawOffset`；引擎不支持、内容不匹配或定位失败时回退原有 `goToPosition`。恢复期间保留目标标准位置，自动排版/页首回写不会覆盖；底部工具栏保存原生位置时合并保留标准字段；`page-changed` 现在也会触发标准位置更新。超大书目标行不在切片内时 `goToTxtRawOffset` 会先完整解析目录再定位。
 - 桌面端 Debug 入口：浏览器控制台可使用 `window.__yueduTxtDebug.getLocation()` 查看当前 TXT 位置字段，使用 `window.__yueduTxtDebug.jumpToOffset(offset)` 按 `txt-v1` 标准偏移跳转，供离线定位验收。
 - 桌面端 kookit 产物已重建并回写 `src/assets/lib/kookit.min.js`（以宿主原产物基线 `6226722` 合入本次 5 个改动文件，未带入 kookit HEAD `8042c89` 的 noteUtil 修复）；Koodo `vite build` 成功，Electron 启动烟测存活。
 - 桌面端 Playwright 实测（隔离复制 `.dev-userdata`，真实 15MB TXT，规范化长度 4,822,106）：初始 `txtOffset` 对应片段可见；翻页跨章后 `txtRawStart`／`txtOffset` 更新到第 2 章且对应片段可见；`jumpToOffset(70%)` 后目标片段可见，跳回原偏移后片段一致；无效偏移返回 `false`；控制台无 error。实测中修复了 `GeneralRender.next()` 章末切章漏调 `record()` 以及切章残留 `txtRawStart`/`count` 的问题。
 - 关于页入口已精简：移除帮助文档、常见问题、联系我们、网页版、官网主页、发送邮件、翻译和 GitHub 仓库；保留快捷键、更新检查、Changelog、调试日志和打开控制台入口。Koodo 重新构建成功。
-- Legado 保存侧已接入：`TxtCanonicalLocator` 读取本地 TXT 并缓存规范化文本与源映射；`ReadBook.saveRead` 用页面起点最多 64 字符的片段定位，并写入 `book.config.txtOffset`/`txtTotalLength`/`txtNormalizeVersion`；`Book.ReadConfig` 增加可选字段（复用 JSON 列，无 Room 迁移）；`app` 增加 `:modules:legado-core` 依赖且 `:app:compileAppDebugKotlin` 通过。当前为锚点搜索首匹配模式，Legado 恢复跳转与设备实测待做。
-- 当前 `txtOffset` 仅用于本地恢复与调试，两端尚未接入进度同步请求。
+- Legado 位置适配：`TxtCanonicalLocator` 严格解码并缓存内容哈希／源映射，`ReadBook.saveRead` 原子捕获快照并用唯一命中片段（旧偏移作 hint）写入 `txtOffset`/`txtTotalLength`/`txtNormalizeVersion`/`txtContentHash`/`txtStatus`；定位异常与原生保存隔离，失败标记 `unresolved`。`ReadBookViewModel` 在非显式跳转时准备标准位置恢复，排版完成后用片段反查显示页；`Book.ReadConfig` 新增字段复用 JSON 列，无 Room 迁移。`:modules:legado-core:test` 与 `:app:compileAppDebugKotlin` 通过，Legado 真机恢复与失败回退尚未验证。
+- Koodo 同步队列：新增 `src/utils/reader/txtProgressSync.ts`，实现本地持久化状态、首次 GET 建档、PUT 条件提交、`mutationId` 重试、`pullTxtBook` 拉取远端更新、40x 冲突／长度错误保存、`resolveTxtConflict("local"|"remote")` 与 30 秒定时扫描；同位置重新打开不重复标脏。响应返回后重读最新队列状态，请求期间继续翻页不会被旧回执覆盖；打开本地 TXT 时会异步预览远端进度：本地队列干净且用户未改变位置时先 `acceptRemoteTxtBook` 再跳到目标位置；本地脏导致冲突时弹出确认框，用户选择采用远端或保留本机，选择结果写回队列。数据设置页新增「TXT 进度同步」配置（服务地址、令牌、设备 ID）和「立即同步」入口，令牌保存后留空可保留；调试入口新增 `configureSync`、`syncBook`、`pullBook`、`applyRemote`、`syncNow`、`getSyncState`、`resolveConflict` 等；`applyRemote` 会拉取远端或接受远端冲突后跳转并保留目标标准位置；`txtProgressSync.test.ts` 6 项通过。
+- 桌面端同步端到端实测（隔离用户数据 + 本地 `sync-service`）：首同步创建 revision 1 并校验服务端；模拟手机端提交 revision 2 后本机跳转产生 revision 3 冲突，客户端返回 `conflict` 且不覆盖服务端；选择 `"local"` 后重试成功写入 revision 3 且 `dirty=false`。另实测远端进度应用与自动续读：手机提交目标偏移后，手动 `applyRemote()` 与重新打开书时的自动预览路径都能跳到目标位置，`recordLocation.txtOffset` 保持目标值，队列 `baseRevision=1`、`dirty=false`，目标片段可见。
+- Legado 同步队列：`legado-core/TxtProgressSync` 提供状态机、HTTP 传输（Bearer、条件版本、幂等、409/422、拉取与冲突处理）与只读云端检查 `check`；`TxtProgressSyncTest` 5 项通过。`Book.ReadConfig.txtSyncState` 持久化状态，`ReadBook.saveRead` 更新本地队列并在配置齐全时节流（15s）自动后台同步，响应后重读最新书籍状态合并队列；新增尾部补传调度与独立同步协程作用域，避免连续翻页漏传或退出阅读页取消同步；同步与保存通过锁合并状态，修复 `baseRevision` 被旧配置覆盖的竞态。「其它设置」新增 TXT 进度同步配置项（服务地址／令牌／设备 ID）、「拉取当前书 TXT 进度」及冲突选择弹窗；未打开书籍时自动选择最近阅读的本地 TXT 书并给出结果提示。书架顶部新增「同步 TXT 进度」按钮，溢出菜单新增「云端进度自检」（列出本地与云端百分比差异并支持一键使用云端更新），下拉刷新自动同步 TXT 进度。真机（Android 17 / V2408A）已验证导入、冷启动与章节边界恢复、远端/本地冲突选择、自动与尾部补传、设置页拉取、书架自检与刷新同步；恢复片段匹配兼容章节标题与边界。
+- 校正本工具：`tools/edition_builder.py` 实现严格解码、字面规则编译、代理对安全的 UTF-16 未改区段映射、内容/文件哈希、manifest 与 changes JSON 原子输出；`test_edition_builder.py` 新增未改区段迁移校验后 7 项通过。Koodo／Legado 同步实现 `migrateOffset`／`migrateRange` 与范围合法性校验（Koodo 4 项、Legado 4 项测试通过）。尚未接入桌面清洗 UI 和旧版进度自动迁移。
+- 局域网传书服务端／客户端：`tools/lan_server.py` 与 `koodo-reader/scripts/lanServer.js` 实现一次性配对码、Bearer 令牌、目录清单（`since` 增量）、白名单 `transferId`、强 ETag、`Range`/`If-Range`（206/200/416）与文件变更保护；`tools/lan_client.py` 与 Legado `TxtLanClient.kt` 实现配对、目录、断点续传、哈希/长度严格校验与原子写入。Python 服务端 5 项、Node 服务端 2 项、Python 客户端 3 项、Kotlin 客户端 3 项测试通过；Koodo 主进程 IPC（`lan-transfer-start/stop/status`）和设置页启停/配对码展示已接入，Playwright 实测启动、配对、目录与 15MB 文件下载一致。尚未接入二维码展示、Android 界面接收与预约队列。
+- 位置状态核心：Koodo `src/utils/reader/txtPositionState.ts` 与 Legado `TxtPositionState.kt` 实现 `reducePosition`（main/peek/furthest/seq/dirty）、`mergeRanges` 和时间线裁剪（保留固定／冲突项及最近 10 个可恢复位置）；Koodo 7 项、Legado 5 项测试通过。尚未接入阅读器主进度写入。
+- 当前 Koodo 同步队列、远端应用与打开书自动续读已端到端验证；Legado 已完成真机验证（进度定位、恢复、自动同步、冲突处理、书架自检与刷新同步）；两端正式 HTTPS 部署尚未完成。
 
 ### 尚未完成的新能力
 
-- 两端统一的 `txt-v1` 标准文本标识及原文／原生位置映射：Koodo 捕获／恢复／桌面端初步实测已有；Legado 仅完成锚点保存侧，缺少恢复跳转、重复文本消歧和设备实测。
-- 主进度、临时浏览、恢复目标的状态隔离与时间线。
-- 新进度服务、本地持久化提交队列、版本冲突选择。
+- 两端统一的 `txt-v1` 标准文本标识及原文／原生位置映射：Koodo 捕获／恢复／同步队列已有桌面实测；Legado 已完成保存、恢复链路与 V3 清洗规则坐标映射，仍需真机验证、有界搜索优化和恢复失败回退。
+- 主进度、临时浏览、恢复目标的状态隔离与时间线：两端纯 reducer 与裁剪测试已有，阅读器写入路径接入未完成。
+- 进度服务与 Koodo 队列已有；Legado 客户端队列、远端进度应用和正式部署待做。
 - 局域网配对、文件校验与导入、目录快照、预约传书。
 - 与上述坐标体系配套的防剧透搜索、人物回忆、清洗换版及会话统计。
 
@@ -72,7 +78,9 @@
 ```text
 Yuedu/
 ├── README.md                       项目总览、现状与开发入口
-├── reader-sync-v2.zip               双端 TXT 设计与独立参考原型
+├── reader-sync-v3.zip               当前设计手册（V3）与 V2/V1 参考原型
+├── sync-service/                    个人进度服务（Python 标准库 + SQLite）
+├── tools/                           校正本生成等离线工具
 ├── kookit/                          阅读引擎源码（构建回写 koodo-reader）
 ├── koodo-reader/                    当前桌面端与 Web 源码
 │   ├── main.js                     Electron 主进程、IPC、原生集成
@@ -100,7 +108,8 @@ Yuedu/
 | 阅读引擎 | `kookit/` 源码负责解析与渲染；`koodo-reader/src/assets/lib/` 存放预构建产物，不要直接修改压缩文件 |
 | Koodo 存储 | 桌面数据库操作通过 `database-command` IPC；阅读器原生位置现存于 `recordLocation` 配置 |
 | 可选 Go 服务 | Go 1.25、SQLite；独立于桌面 UI，不是启动本地阅读的前提 |
-| Legado Android | Kotlin、Android 原生 UI、Room；保留原生章节索引和章内位置，并已开始在阅读配置中保存 `txtOffset` 等标准位置字段 |
+| 进度服务（开发中） | `sync-service/server.py`；Python 标准库 + SQLite，实现 `GET/PUT /v1/txt/1/{contentHash}` 条件更新、幂等重试和冲突响应 |
+| Legado Android | Kotlin、Android 原生 UI、Room；保留原生进度并保存／恢复 `txtOffset` 等标准位置字段 |
 
 ### 不要混淆三条同步路线
 
@@ -268,12 +277,54 @@ Set-Location .\legado
 
 `koodo-reader/httpserver/` 是现有文件／OPDS／KOReader 服务，不是新 TXT 进度服务。默认不开启服务：文件服务需要 `ENABLE_HTTP_SERVER=true`，KOReader 需要 `ENABLE_KOREADER_SERVER=true`，OPDS 还依赖文件服务。开发前先阅读服务配置与容器文件，不应把它未经访问控制和 HTTPS 配置直接暴露到公网。
 
+### 进度服务（sync-service）
+
+开发阶段可用 Python 标准库启动个人进度服务，默认仅监听 `127.0.0.1`；设备凭据通过 `--token 设备ID=随机令牌` 传入，公网部署前需自行加 HTTPS 反向代理：
+
+```powershell
+Set-Location .\sync-service
+python server.py --db .\sync-progress.db --port 8787 --token "windows=请替换" --token "android=请替换"
+python -m unittest -v test_server.py
+```
+
+### 校正本生成工具
+
+`tools/edition_builder.py` 可按 V3 字面规则生成校正本、清单与未改区段映射，不覆盖原文件：
+
+```powershell
+Set-Location .\tools
+python edition_builder.py --input book.txt --rules rules.json --output book-clean.txt
+python -m unittest -v test_edition_builder.py
+```
+
+输出 `book-clean.txt`、`book-clean.manifest.json`、`book-clean.changes.json`；严格解码、字面规则、UTF-16 标准坐标与未改区段校验均已覆盖。
+
+### 局域网传书服务
+
+`tools/lan_server.py` 提供临时配对、书架清单与支持 Range/ETag 的白名单下载：
+
+```powershell
+Set-Location .\tools
+python lan_server.py --file "书名=book.txt" --host 127.0.0.1 --port 8790
+python -m unittest -v test_lan_server.py
+```
+
+手机端需先 `POST /lan/pair` 用一次性配对码换取短期令牌，再请求 `/lan/catalog` 与 `/lan/books/{transferId}`；不接受客户端磁盘路径。`tools/lan_client.py` 提供配对、目录、Range 断点续传、`If-Range`、文件/内容哈希与总单元校验、原子写入：
+
+```powershell
+python lan_client.py --server http://127.0.0.1:8790 --code 123456 --catalog
+python lan_client.py --server http://127.0.0.1:8790 --code 123456 --download <transferId> --output .\book.txt
+python -m unittest -v test_lan_client.py
+```
+
+桌面主进程内通过 `scripts/lanServer.js`（Node 标准库）实现同样协议，IPC 已接入 `lan-transfer-start`／`stop`／`status`（`preload.js` 白名单同步登记）；「数据设置」新增「局域网传书」启动／停止与配对码／地址展示。Playwright 已验证 IPC 启动、配对、目录和 15MB 文件完整下载一致。Android 接收界面与预约流程尚未接入。
+
 ### 设计原型
 
-解压 `reader-sync-v2.zip` 到独立目录后，可用 Node.js 20+ 运行参考函数测试，无需安装 npm 包：
+解压 `reader-sync-v3.zip` 到独立目录后，可用 Node.js 20+ 运行参考函数测试，无需安装 npm 包：
 
 ```sh
-node --test core.test.mjs
+node --test core.test.mjs v3-mapping.test.mjs
 ```
 
 安装 SQLite CLI 后，可在空内存库检查示例模式：
@@ -289,8 +340,8 @@ sqlite3 :memory: ".read local-schema.sql" "PRAGMA integrity_check;" "PRAGMA fore
 | 阶段 | 交付内容 | 进入下一阶段前的条件 |
 | --- | --- | --- |
 | 1 · 基线与减法（进行中） | 已完成账号解耦、关于页入口精简；继续确认共享依赖、旧数据兼容，量化包体／启动／内存 | 无账号、断网时旧书仍能导入、关书、重启续读；有可重复的性能基线 |
-| 2 · 定位与状态（进行中） | Koodo 已完成 `txt-v1` 捕获／恢复及桌面端初步实测；Legado 已完成标准坐标纯函数与保存侧锚点定位；继续恢复跳转、双端互验与状态隔离 | 样本哈希一致；位置 11、16 双向可见；长书随机 20 个位置互输稳定，改字号不回写 |
-| 3 · 进度与传书 | 先手工复制同一文件验证服务、队列和冲突，再加入局域网接收与预约 | 电脑关机后手机能续读已同步位置；离线重试不丢新位置，默认 0 不覆盖远端 |
+| 2 · 定位与状态（进行中） | Koodo 捕获／恢复已桌面实测；Legado 已接入保存、hint 消歧与恢复链路；V3 清洗规则／版本映射两端测试通过；继续真机验证、状态机与事件 | 样本哈希一致；位置 11、16 双向可见；长书随机 20 个位置互输稳定，改字号不回写 |
+| 3 · 进度与传书（进行中） | `sync-service` 与 Koodo 客户端队列已连通并通过端到端冲突测试；继续接入 Legado 客户端、远端进度应用，再做局域网传书与预约 | 电脑关机后手机能续读已同步位置；离线重试不丢新位置，默认 0 不覆盖远端 |
 | 4 · 小说工具 | 已读区间、受限搜索、上下文、人物卡、清洗与迁移 | 不泄露未读内容；原件和旧进度可回退，不能撤销则不开放批量操作 |
 | 5 · 书库与数据 | 本地状态、书签、会话统计；确有需要再扩展事件同步 | 状态不覆盖进度，锁屏和重叠会话不虚增，关闭扩展后请求无额外私密字段 |
 
@@ -303,6 +354,11 @@ sqlite3 :memory: ".read local-schema.sql" "PRAGMA integrity_check;" "PRAGMA fore
 | 任务 | 当前源码入口 |
 | --- | --- |
 | 两端 TXT 标准坐标纯函数 | `koodo-reader/src/utils/reader/txtLocation.ts`、`legado/modules/legado-core/src/main/kotlin/io/legado/core/txt/TxtLocation.kt` |
+| V3 清洗规则与版本映射 | 同名 `txtLocation.ts`／`TxtLocation.kt` 中 `compileBody`、`applyApproved`、`editionMap`；用例见 `v3-cases.json` |
+| 位置状态与时间线裁剪 | `koodo-reader/src/utils/reader/txtPositionState.ts`、`legado/modules/legado-core/src/main/kotlin/io/legado/core/txt/TxtPositionState.kt` |
+| 进度服务 | `sync-service/server.py`、`sync-service/test_server.py` |
+| 校正本生成与迁移 | `tools/edition_builder.py`、`koodo-reader/src/utils/reader/txtEditionMigration.ts`、`legado/modules/legado-core/src/main/kotlin/io/legado/core/txt/TxtEditionMigration.kt` |
+| 局域网传书 | `tools/lan_server.py`、`tools/lan_client.py`、`legado/modules/legado-core/src/main/kotlin/io/legado/core/txt/TxtLanClient.kt` |
 | TXT 引擎分章与渲染 | `kookit/src/libs/textProcessor.ts`、`kookit/src/renders/TxtRender.ts` |
 | TXT 位置记录与跳转 | `kookit/src/utils/navigationUtil.ts`、`kookit/src/renders/GeneralRender.ts` |
 | 桌面导入 TXT | `koodo-reader/src/components/importLocal/component.tsx` |
@@ -325,7 +381,7 @@ sqlite3 :memory: ".read local-schema.sql" "PRAGMA integrity_check;" "PRAGMA fore
 
 ### 设计包
 
-[reader-sync-v2.zip](./reader-sync-v2.zip) 包含：
+[reader-sync-v3.zip](./reader-sync-v3.zip) 为当前 V3 手册（含 `v3-mapping.mjs`、`v3-mapping.test.mjs`、`v3-cases.json` 等）；历史 [reader-sync-v2.zip](./reader-sync-v2.zip) 包含：
 
 | 文件 | 作用 |
 | --- | --- |
@@ -342,6 +398,7 @@ V2 是**手册版本**，沿用 V1 的 `txt-v1` 算法和进度 API，不意味�
 
 - [2026-12-22 进度记录](./koodo-reader/.workbuddy/memory/2026-12-22.md)
 - [2026-12-23 进度记录](./koodo-reader/.workbuddy/memory/2026-12-23.md)
+- [2026-12-24 进度记录](./koodo-reader/.workbuddy/memory/2026-12-24.md)
 - [Koodo 原项目中文说明](./koodo-reader/README_cn.md)：其中账号、网盘和商业版描述不代表本地精简版现状。
 - [Legado／阅读 Sigma 原项目说明](./legado/README.md)
 - [历史 JVM 桌面方案](./legado/.qoder/worktrees/desktop-v1/DESKTOP.md)：仅供对照，不属于当前主目录构建；历史文档中的测试数字不计作本项目 TXT 验收。

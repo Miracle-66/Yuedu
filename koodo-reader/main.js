@@ -22,6 +22,20 @@ const Store = require("electron-store");
 const log = require("electron-log/main");
 const os = require("os");
 const store = new Store();
+let lanTransferServer = null;
+function getLanTransferUrls(port) {
+  const urls = [];
+  const interfaces = os.networkInterfaces();
+  for (const list of Object.values(interfaces)) {
+    for (const item of list || []) {
+      if (item.family === "IPv4" && !item.internal) {
+        urls.push(`http://${item.address}:${port}`);
+      }
+    }
+  }
+  if (!urls.length) urls.push(`http://127.0.0.1:${port}`);
+  return urls;
+}
 const fs = require("fs");
 const fsExtra = require("fs-extra");
 const nodeCrypto = require("crypto");
@@ -38,6 +52,7 @@ const {
   ensureTarIndex,
   extractTarByOffsets,
 } = require("./src/utils/main/tar-index");
+const { createLanServer } = require("./scripts/lanServer");
 const { runPowerShellScript } = require("./src/utils/main/powershell-util");
 const {
   buildProxyUrl,
@@ -2152,6 +2167,61 @@ const createMainWin = () => {
   ipcMain.handle("open-console", (event, arg) => {
     mainWin.webContents.openDevTools();
     event.returnvalue = true;
+  });
+  ipcMain.handle("lan-transfer-start", async (_event, config) => {
+    const books = Array.isArray(config?.books) ? config.books : [];
+    if (!books.length || books.length > 200) {
+      throw new Error("No TXT books available");
+    }
+    const files = [];
+    for (const item of books) {
+      if (
+        !item ||
+        typeof item.path !== "string" ||
+        typeof item.name !== "string" ||
+        path.extname(item.path).toLowerCase() !== ".txt" ||
+        !fs.existsSync(item.path)
+      ) {
+        continue;
+      }
+      files.push({
+        name: item.name,
+        path: item.path,
+        encoding:
+          typeof item.encoding === "string" && item.encoding
+            ? item.encoding
+            : "utf-8",
+      });
+    }
+    if (!files.length) {
+      throw new Error("No TXT books available");
+    }
+    if (lanTransferServer) {
+      await lanTransferServer.stop();
+      lanTransferServer = null;
+    }
+    const server = createLanServer({
+      files,
+      host: "0.0.0.0",
+      port: 0,
+    });
+    const info = await server.start();
+    lanTransferServer = server;
+    const urls = getLanTransferUrls(info.port);
+    return { ...info, urls, url: urls[0] };
+  });
+  ipcMain.handle("lan-transfer-stop", async () => {
+    if (lanTransferServer) {
+      await lanTransferServer.stop();
+      lanTransferServer = null;
+    }
+    return true;
+  });
+  ipcMain.handle("lan-transfer-status", () => {
+    if (!lanTransferServer) return null;
+    const info = lanTransferServer.info();
+    const urls = getLanTransferUrls(info.port);
+    return { ...info, urls, url: urls[0] };
   });
   ipcMain.handle("reload-reader", (event, arg) => {
     if (readerWindowList.length > 0) {

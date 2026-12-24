@@ -1,5 +1,6 @@
 import { useLatest } from "../../utils/hooks/useLatest";
 import { useEffect, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { flushSync } from "react-dom";
 import BookUtil from "../../utils/file/bookUtil";
 import PopupMenu from "../../components/popups/popupMenu";
@@ -48,6 +49,7 @@ import {
   isRevertDirectionBook,
   saveOcrCache,
   throttle,
+  vexComfirmAsync,
 } from "../../utils/common";
 import _ from "underscore";
 import {
@@ -76,6 +78,20 @@ import {
   TXT_NORMALIZE_VERSION,
   getRawStartAtCanonicalOffset,
 } from "../../utils/reader/txtLocation";
+import {
+  acceptRemoteTxtBook,
+  clearTxtSyncState,
+  configureTxtSync,
+  flushDirtyTxtBooks,
+  getTxtSyncConfig,
+  getTxtSyncState,
+  markLocalTxtProgress,
+  previewRemoteTxtBook,
+  pullTxtBook,
+  resolveTxtConflict,
+  startTxtProgressSync,
+  syncTxtBook,
+} from "../../utils/reader/txtProgressSync";
 import { resolveStoredPlugin } from "../../utils/plugins/records";
 import type { PluginConfig } from "../../utils/plugins/types";
 import { useAppStore } from "../../store/useAppStore";
@@ -113,6 +129,7 @@ let lock = false; //prevent from clicking too fasts
 const gestureBoundDocs = new WeakSet<Document>();
 
 const Viewer = (props: ViewerProps) => {
+  const { t } = useTranslation();
   const currentBook = useAppStore((s) => s.book.currentBook);
   const htmlBook = useAppStore((s) => s.reader.htmlBook);
   const isNavLocked = useAppStore((s) => s.reader.isNavLocked);
@@ -216,6 +233,57 @@ const Viewer = (props: ViewerProps) => {
   const resizeHandlerRef = useRef<(() => void) | null>(null);
   const pendingRerenderRef = useRef(false);
   const txtLocationSeqRef = useRef(0);
+  const txtRestoreTargetRef = useRef<{
+    offset: number;
+    rawStart: number;
+    totalLength: number;
+    contentHash?: string;
+    normalizeVersion: number;
+    expiresAt: number;
+  } | null>(null);
+  const goToTxtCanonicalOffset = async (offset: number) => {
+    const book = propsRef.current.currentBook;
+    const rendition = propsRef.current.htmlBook?.rendition;
+    if (
+      book.format?.toLowerCase() !== "txt" ||
+      !rendition ||
+      typeof rendition.goToTxtRawOffset !== "function" ||
+      !Number.isSafeInteger(offset)
+    ) {
+      return false;
+    }
+    const txtSource = await loadTxtSource(book);
+    if (!txtSource) {
+      return false;
+    }
+    const rawStart = getRawStartAtCanonicalOffset(
+      txtSource.sourceMap,
+      offset
+    );
+    if (rawStart === null) {
+      return false;
+    }
+    const target = {
+      offset,
+      rawStart,
+      totalLength: txtSource.sourceMap.totalLength,
+      contentHash: txtSource.contentHash,
+      normalizeVersion: TXT_NORMALIZE_VERSION,
+      expiresAt: Number.POSITIVE_INFINITY,
+    };
+    txtRestoreTargetRef.current = target;
+    const restored = await rendition.goToTxtRawOffset(rawStart);
+    if (!restored) {
+      txtRestoreTargetRef.current = null;
+    } else {
+      setTimeout(() => {
+        if (txtRestoreTargetRef.current === target) {
+          txtRestoreTargetRef.current = null;
+        }
+      }, 600);
+    }
+    return restored;
+  };
   const prevWidthPropsRef = useRef({
     margin,
     scale,
@@ -235,33 +303,51 @@ const Viewer = (props: ViewerProps) => {
         }
         return ConfigService.getObjectConfig(book.key, "recordLocation", {});
       },
-      jumpToOffset: async (offset: number) => {
+      jumpToOffset: async (offset: number) =>
+        await goToTxtCanonicalOffset(offset),
+      nextPage: async () =>
+        await propsRef.current.htmlBook?.rendition?.next?.(),
+      prevPage: async () =>
+        await propsRef.current.htmlBook?.rendition?.prev?.(),
+      configureSync: (config: any) => configureTxtSync(config),
+      getSyncConfig: () => getTxtSyncConfig(),
+      getSyncState: (bookKey?: string) =>
+        getTxtSyncState(bookKey || propsRef.current.currentBook.key),
+      syncNow: async () => await flushDirtyTxtBooks(),
+      syncBook: async (bookKey?: string) =>
+        await syncTxtBook(bookKey || propsRef.current.currentBook.key),
+      pullBook: async (bookKey?: string) =>
+        await pullTxtBook(bookKey || propsRef.current.currentBook.key),
+      applyRemote: async () => {
         const book = propsRef.current.currentBook;
-        const rendition = propsRef.current.htmlBook?.rendition;
-        if (
-          book.format?.toLowerCase() !== "txt" ||
-          !rendition ||
-          typeof rendition.goToTxtRawOffset !== "function" ||
-          !Number.isSafeInteger(offset)
-        ) {
+        if (book.format?.toLowerCase() !== "txt") {
           return false;
         }
-        const txtSource = await loadTxtSource(book);
-        if (!txtSource) {
+        const pulled = await pullTxtBook(book.key);
+        let targetOffset: number | null = null;
+        if (pulled.status === "remote" && pulled.record) {
+          targetOffset = pulled.record.offset;
+        } else if (pulled.status === "conflict") {
+          const resolved = resolveTxtConflict(book.key, "remote");
+          if (resolved) {
+            targetOffset = resolved.offset;
+          }
+        }
+        if (targetOffset === null) {
           return false;
         }
-        const rawStart = getRawStartAtCanonicalOffset(
-          txtSource.sourceMap,
-          offset
-        );
-        if (rawStart === null) {
-          return false;
-        }
-        return await rendition.goToTxtRawOffset(rawStart);
+        return await goToTxtCanonicalOffset(targetOffset);
       },
+      resolveConflict: (
+        choice: "local" | "remote",
+        bookKey?: string
+      ) => resolveTxtConflict(bookKey || propsRef.current.currentBook.key, choice),
+      clearSyncState: () => clearTxtSyncState(),
     };
     (window as any).__yueduTxtDebug = debugApi;
+    const stopSync = startTxtProgressSync();
     return () => {
+      stopSync();
       if ((window as any).__yueduTxtDebug === debugApi) {
         delete (window as any).__yueduTxtDebug;
       }
@@ -799,11 +885,30 @@ const Viewer = (props: ViewerProps) => {
               bookLocation.txtOffset as number
             );
             if (rawStart !== null) {
+              const target = {
+                offset: bookLocation.txtOffset as number,
+                rawStart,
+                totalLength: txtSource.sourceMap.totalLength,
+                contentHash: txtSource.contentHash,
+                normalizeVersion: TXT_NORMALIZE_VERSION,
+                expiresAt: Number.POSITIVE_INFINITY,
+              };
+              txtRestoreTargetRef.current = target;
               restored = await rendition.goToTxtRawOffset(rawStart);
+              if (!restored) {
+                txtRestoreTargetRef.current = null;
+              } else {
+                setTimeout(() => {
+                  if (txtRestoreTargetRef.current === target) {
+                    txtRestoreTargetRef.current = null;
+                  }
+                }, 600);
+              }
             }
           }
         } catch {
           restored = false;
+          txtRestoreTargetRef.current = null;
         }
       }
       if (!restored) {
@@ -828,6 +933,9 @@ const Viewer = (props: ViewerProps) => {
         }
       }
     }
+    rendition.on("page-changed", () => {
+      handleLocation();
+    });
     rendition.on("rendered", async () => {
       handleLocation();
       let bookLocation: {
@@ -913,6 +1021,59 @@ const Viewer = (props: ViewerProps) => {
         });
       }, 1000);
     }
+    if (propsRef.current.currentBook.format?.toLowerCase() === "txt") {
+      const book = propsRef.current.currentBook;
+      const openedOffset = ConfigService.getObjectConfig(
+        book.key,
+        "recordLocation",
+        {}
+      ).txtOffset;
+      void (async () => {
+        try {
+          const preview = await previewRemoteTxtBook(book.key);
+          if (preview.status === "retry" || preview.status === "error") {
+            return;
+          }
+          if (preview.status !== "remote" && preview.status !== "conflict") {
+            return;
+          }
+          if (!preview.record) {
+            return;
+          }
+          if (propsRef.current.currentBook.key !== book.key) {
+            return;
+          }
+          const current = ConfigService.getObjectConfig(
+            book.key,
+            "recordLocation",
+            {}
+          );
+          if (current.txtOffset !== openedOffset) {
+            return;
+          }
+          if (preview.status === "conflict") {
+            const useRemote = await vexComfirmAsync(
+              t("Remote progress differs from local progress. Use remote progress?")
+            );
+            if (useRemote) {
+              const resolved = resolveTxtConflict(book.key, "remote");
+              if (resolved) {
+                await goToTxtCanonicalOffset(resolved.offset);
+              }
+            } else {
+              resolveTxtConflict(book.key, "local");
+            }
+            return;
+          }
+          acceptRemoteTxtBook(book.key, preview.record);
+          if (preview.record.offset !== openedOffset) {
+            await goToTxtCanonicalOffset(preview.record.offset);
+          }
+        } catch {
+          return;
+        }
+      })();
+    }
   };
 
   const handleTxtCanonicalLocation = async (
@@ -954,9 +1115,17 @@ const Viewer = (props: ViewerProps) => {
           txtOffset: mapped.offset,
           txtNormalizeVersion: TXT_NORMALIZE_VERSION,
           txtTotalLength: mapped.totalLength,
+          txtContentHash: mapped.contentHash,
         },
         "recordLocation"
       );
+      markLocalTxtProgress({
+        bookKey: book.key,
+        contentHash: mapped.contentHash,
+        offset: mapped.offset,
+        totalLength: mapped.totalLength,
+        normalizeVersion: TXT_NORMALIZE_VERSION,
+      });
     } catch {
       console.warn("Failed to update TXT canonical location");
     }
@@ -970,6 +1139,27 @@ const Viewer = (props: ViewerProps) => {
     const position = {
       ...propsRef.current.htmlBook.rendition.getPosition(),
     };
+    const restore = txtRestoreTargetRef.current;
+    if (restore && restore.expiresAt > Date.now()) {
+      ConfigService.setObjectConfig(
+        book.key,
+        {
+          ...position,
+          txtOffset: restore.offset,
+          txtRawStart: restore.rawStart,
+          txtTotalLength: restore.totalLength,
+          ...(restore.contentHash
+            ? { txtContentHash: restore.contentHash }
+            : {}),
+          txtNormalizeVersion: restore.normalizeVersion,
+        },
+        "recordLocation"
+      );
+      return;
+    }
+    if (restore) {
+      txtRestoreTargetRef.current = null;
+    }
     ConfigService.setObjectConfig(book.key, position, "recordLocation");
     void handleTxtCanonicalLocation(book, position);
   };

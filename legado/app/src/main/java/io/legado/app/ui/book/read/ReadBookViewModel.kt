@@ -87,19 +87,19 @@ class ReadBookViewModel(application: Application) : BaseViewModel(application) {
             ReadBook.inBookshelf = intent.getBooleanExtra("inBookshelf", true)
             ReadBook.chapterChanged = intent.getBooleanExtra("chapterChanged", false)
             val bookUrl = intent.getStringExtra("bookUrl")
+            val index = intent.getIntExtra("index", -1)
+            val chapterPos = intent.getIntExtra("chapterPos", -1)
             val book = when {
                 bookUrl.isNullOrEmpty() -> appDb.bookDao.lastReadBook
                 else -> appDb.bookDao.getBook(bookUrl)
             } ?: ReadBook.book
             when {
-                book != null -> initBook(book)
+                book != null -> initBook(book, index < 0 || chapterPos < 0)
                 else -> {
                     ReadBook.upMsg(context.getString(R.string.no_book))
                     AppLog.put("未找到书籍\nbookUrl:$bookUrl")
                 }
             }
-            val index = intent.getIntExtra("index", -1)
-            val chapterPos = intent.getIntExtra("chapterPos", -1)
             if (index >= 0 && chapterPos >= 0) { //从书签打开的正文，有进度传递
                 ReadBook.saveCurrentBookProgress() //启用恢复进度提示
                 openChapter(index, chapterPos)
@@ -115,7 +115,7 @@ class ReadBookViewModel(application: Application) : BaseViewModel(application) {
         }
     }
 
-    private suspend fun initBook(book: Book) {
+    private suspend fun initBook(book: Book, allowTxtRestore: Boolean = true) {
         val isSameBook = ReadBook.book?.bookUrl == book.bookUrl
         if (isSameBook) {
             ReadBook.upData(book)
@@ -131,6 +131,9 @@ class ReadBookViewModel(application: Application) : BaseViewModel(application) {
         }
         if ((ReadBook.chapterSize == 0 || book.isLocalModified()) && !loadChapterListAwait(book)) {
             return
+        }
+        if (!isSameBook && allowTxtRestore) {
+            ReadBook.prepareTxtRestore(book)
         }
         ReadBook.upMsg(null)
         if (!isSameBook) {

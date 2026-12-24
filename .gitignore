@@ -22,6 +22,9 @@ release/
 
 # 本地运行数据、缓存与日志
 .dev-userdata/
+/backups/
+__pycache__/
+*.pyc
 *.log
 .local.properties
 local.properties

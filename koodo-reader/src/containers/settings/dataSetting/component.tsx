@@ -41,6 +41,12 @@ import {
 } from "../../../constants/settingList";
 import TokenService from "../../../utils/storage/tokenService";
 import { useAppStore } from "../../../store/useAppStore";
+import BookUtil from "../../../utils/file/bookUtil";
+import {
+  configureTxtSync,
+  flushDirtyTxtBooks,
+  getTxtSyncConfig,
+} from "../../../utils/reader/txtProgressSync";
 
 export interface SettingInfoState {
   storageLocation: string;
@@ -67,6 +73,7 @@ export interface SettingInfoState {
 declare var window: any;
 const DataSetting = () => {
   const handleFetchBooks = useAppStore((s) => s.handleFetchBooks);
+  const books = useAppStore((s) => s.manager.books) || [];
   const { t } = useTranslation();
   const navigate = useNavigate();
   const [state, setStateObj] = useState<SettingInfoState>(() => ({
@@ -127,6 +134,14 @@ const DataSetting = () => {
           snapshotList: getSnapshots(),
         });
         loadCacheSizes();
+        window.electronAPI
+          .invoke("lan-transfer-status")
+          .then((info: any) => {
+            if (info) {
+              setState({ lanTransferInfo: info });
+            }
+          })
+          .catch(() => undefined);
       }
     };
     init();
@@ -291,6 +306,101 @@ const DataSetting = () => {
           id: "ko-reader-sync",
         }
       );
+    }
+  };
+
+  const handleTxtSyncSetting = async () => {
+    const saved = getTxtSyncConfig();
+    const result = await vexOpenAsync(
+      {
+        baseUrl: {
+          value: saved?.baseUrl || "",
+          placeholder: "https://your-progress-service.example",
+          type: "text",
+        },
+        token: {
+          value: "",
+          placeholder: saved?.token
+            ? t("Leave blank to keep the current token")
+            : t("Enter token"),
+          type: "password",
+        },
+        deviceId: {
+          value: saved?.deviceId || "windows",
+          placeholder: "windows",
+          type: "text",
+        },
+      },
+      "",
+      {
+        baseUrl: t("Server address"),
+        token: t("Access token"),
+        deviceId: t("Device ID"),
+      },
+      ""
+    );
+    if (!result) {
+      return;
+    }
+    const baseUrl = String(result.baseUrl || "").trim();
+    const token = String(result.token || "").trim() || saved?.token || "";
+    if (!baseUrl || !token) {
+      toast.error(t("Please fill in all fields"));
+      return;
+    }
+    configureTxtSync({
+      baseUrl,
+      token,
+      deviceId: String(result.deviceId || "").trim() || "windows",
+    });
+    toast.success(t("Change successful"));
+  };
+
+  const handleStartLanTransfer = async () => {
+    const txtBooks = (books || [])
+      .filter((book: any) => String(book.format || "").toUpperCase() === "TXT")
+      .map((book: any) => ({
+        name: book.name,
+        path: BookUtil.getBookPath(book),
+        encoding: book.charset || "utf-8",
+      }))
+      .filter((book: any) => !!book.path);
+    if (!txtBooks.length) {
+      toast.error(t("No TXT books available"));
+      return;
+    }
+    try {
+      toast.loading(t("Starting LAN transfer") + "...", {
+        id: "lan-transfer",
+      });
+      const info = await window.electronAPI.invoke("lan-transfer-start", {
+        books: txtBooks,
+      });
+      setState({ lanTransferInfo: info });
+      toast.success(t("LAN transfer started"), { id: "lan-transfer" });
+    } catch (error) {
+      toast.error(t("LAN transfer failed"), { id: "lan-transfer" });
+    }
+  };
+
+  const handleStopLanTransfer = async () => {
+    try {
+      await window.electronAPI.invoke("lan-transfer-stop");
+      setState({ lanTransferInfo: null });
+      toast.success(t("LAN transfer stopped"));
+    } catch (error) {
+      toast.error(t("LAN transfer failed"));
+    }
+  };
+
+  const handleTxtSyncNow = async () => {
+    const results = await flushDirtyTxtBooks();
+    if (results.some((item) => item.status === "conflict")) {
+      toast.error(t("Sync conflict"));
+    } else if (results.some((item) => item.status === "auth_error")) {
+      toast.error(t("Sync failed"));
+    } else {
+      toast.success(t("Sync complete"));
     }
   };
 
@@ -609,6 +719,68 @@ const DataSetting = () => {
     return (
       <>
         {renderSwitchOption(dataSettingList)}
+        <div className="setting-dialog-new-title">
+          <Trans>TXT progress sync</Trans>
+          <div style={{ display: "flex", justifyContent: "flex-end" }}>
+            <span
+              className="change-location-button"
+              style={{ marginRight: "10px" }}
+              onClick={handleTxtSyncSetting}
+            >
+              <Trans>Configure</Trans>
+            </span>
+            <span
+              className="change-location-button"
+              onClick={handleTxtSyncNow}
+            >
+              <Trans>Sync now</Trans>
+            </span>
+          </div>
+        </div>
+        <p className="setting-option-subtitle">
+          <Trans>
+            Sync TXT reading positions through your own HTTPS progress service.
+          </Trans>
+        </p>
+        {isElectron && (
+          <>
+            <div className="setting-dialog-new-title">
+              <Trans>LAN book transfer</Trans>
+              <div style={{ display: "flex", justifyContent: "flex-end" }}>
+                {stateRef.current.lanTransferInfo ? (
+                  <span
+                    className="change-location-button"
+                    onClick={handleStopLanTransfer}
+                  >
+                    <Trans>Stop</Trans>
+                  </span>
+                ) : (
+                  <span
+                    className="change-location-button"
+                    onClick={handleStartLanTransfer}
+                  >
+                    <Trans>Start</Trans>
+                  </span>
+                )}
+              </div>
+            </div>
+            <p className="setting-option-subtitle">
+              <Trans>
+                Share TXT books on your local network with a one-time pairing
+                code.
+              </Trans>
+            </p>
+            {stateRef.current.lanTransferInfo && (
+              <div className="setting-dialog-location-title">
+                {t("Pairing code")}:{" "}
+                {stateRef.current.lanTransferInfo.pairCode} ·{" "}
+                {stateRef.current.lanTransferInfo.books?.length || 0}{" "}
+                {t("Books")} ·{" "}
+                {(stateRef.current.lanTransferInfo.urls || []).join(" / ")}
+              </div>
+            )}
+          </>
+        )}
         {renderNoteSyncOptions()}
         {renderWordSyncOptions()}
         {isElectron && (

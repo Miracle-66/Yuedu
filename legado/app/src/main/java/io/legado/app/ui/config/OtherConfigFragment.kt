@@ -25,6 +25,7 @@ import io.legado.app.lib.prefs.fragment.PreferenceFragment
 import io.legado.app.lib.theme.primaryColor
 import io.legado.app.model.CheckSource
 import io.legado.app.model.ImageProvider
+import io.legado.app.model.ReadBook
 import io.legado.app.receiver.SharedReceiverActivity
 import io.legado.app.service.WebService
 import io.legado.app.ui.file.HandleFileContract
@@ -77,10 +78,28 @@ class OtherConfigFragment : PreferenceFragment(),
         upPreferenceSummary(PreferKey.bitmapCacheSize, AppConfig.bitmapCacheSize.toString())
         upPreferenceSummary(PreferKey.imageRetainNum, AppConfig.imageRetainNum.toString())
         upPreferenceSummary(PreferKey.sourceEditMaxLine, AppConfig.sourceEditMaxLine.toString())
+        upPreferenceSummary(
+            PreferKey.txtSyncBaseUrl,
+            AppConfig.txtSyncBaseUrl.orEmpty().ifBlank {
+                getString(R.string.txt_sync_not_set)
+            }
+        )
+        upPreferenceSummary(PreferKey.txtSyncToken, maskedTxtSyncToken())
+        upPreferenceSummary(
+            PreferKey.txtSyncDeviceId,
+            AppConfig.txtSyncDeviceId.orEmpty().ifBlank { "android" }
+        )
         onlyUpdateReadPref = findPreference<Preference>(PreferKey.onlyUpdateRead)?.also {
             it.isVisible = AppConfig.autoRefreshBook
         }
     }
+
+    private fun maskedTxtSyncToken(): String =
+        if (AppConfig.txtSyncToken.orEmpty().isBlank()) {
+            getString(R.string.txt_sync_not_set)
+        } else {
+            "******"
+        }
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
@@ -168,6 +187,47 @@ class OtherConfigFragment : PreferenceFragment(),
             PreferKey.clearWebViewData -> clearWebViewData()
             "localPassword" -> alertLocalPassword()
             PreferKey.shrinkDatabase -> shrinkDatabase()
+            PreferKey.txtSyncBaseUrl -> showTxtSyncStringDialog(
+                PreferKey.txtSyncBaseUrl,
+                R.string.txt_sync_base_url,
+                AppConfig.txtSyncBaseUrl.orEmpty(),
+                keepOnBlank = false
+            )
+            PreferKey.txtSyncToken -> showTxtSyncStringDialog(
+                PreferKey.txtSyncToken,
+                R.string.txt_sync_token,
+                "",
+                keepOnBlank = true
+            )
+            PreferKey.txtSyncDeviceId -> showTxtSyncStringDialog(
+                PreferKey.txtSyncDeviceId,
+                R.string.txt_sync_device_id,
+                AppConfig.txtSyncDeviceId.orEmpty(),
+                keepOnBlank = false
+            )
+            PreferKey.txtSyncPull -> ReadBook.pullTxtProgressAsync(
+                onConflict = { target, conflict ->
+                    val pending = conflict.pendingRemote
+                    if (pending != null) {
+                        alert(R.string.txt_sync_conflict_title) {
+                            setMessage(
+                                getString(
+                                    R.string.txt_sync_conflict_message,
+                                    conflict.localOffset,
+                                    pending.record.offset
+                                )
+                            )
+                            positiveButton(R.string.txt_sync_use_remote) {
+                                ReadBook.resolveTxtConflictAsync("remote", target)
+                            }
+                            negativeButton(R.string.txt_sync_keep_local) {
+                                ReadBook.resolveTxtConflictAsync("local", target)
+                            }
+                            neutralButton(android.R.string.cancel)
+                        }
+                    }
+                }
+            )
         }
         return super.onPreferenceTreeClick(preference)
     }
@@ -237,6 +297,46 @@ class OtherConfigFragment : PreferenceFragment(),
                 val isEnabled = sharedPreferences?.getBoolean(key, false) ?: false
                 onlyUpdateReadPref?.isVisible = isEnabled
             }
+
+            PreferKey.txtSyncBaseUrl -> upPreferenceSummary(
+                key,
+                AppConfig.txtSyncBaseUrl.orEmpty().ifBlank {
+                    getString(R.string.txt_sync_not_set)
+                }
+            )
+
+            PreferKey.txtSyncToken -> upPreferenceSummary(key, maskedTxtSyncToken())
+            PreferKey.txtSyncDeviceId -> upPreferenceSummary(
+                key,
+                AppConfig.txtSyncDeviceId.orEmpty().ifBlank { "android" }
+            )
+        }
+    }
+
+    @SuppressLint("InflateParams")
+    private fun showTxtSyncStringDialog(
+        key: String,
+        titleRes: Int,
+        current: String,
+        keepOnBlank: Boolean
+    ) {
+        alert(getString(titleRes)) {
+            val alertBinding = DialogEditTextBinding.inflate(layoutInflater).apply {
+                editView.hint = getString(titleRes)
+                editView.setText(current)
+            }
+            customView { alertBinding.root }
+            okButton {
+                val value = alertBinding.editView.text?.toString()?.trim()
+                if (value.isNullOrBlank()) {
+                    if (!keepOnBlank) {
+                        removePref(key)
+                    }
+                } else {
+                    putPrefString(key, value)
+                }
+            }
+            cancelButton()
         }
     }
 

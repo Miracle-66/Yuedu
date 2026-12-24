@@ -47,9 +47,15 @@ class TxtRender extends GeneralRender {
     if (!Number.isSafeInteger(rawStart)) {
       return false;
     }
-    const chapterIndex = this.txtChapterRawStarts.findIndex((starts) =>
+    let chapterIndex = this.txtChapterRawStarts.findIndex((starts) =>
       starts.includes(rawStart)
     );
+    if (chapterIndex === -1) {
+      await this.refreshContent();
+      chapterIndex = this.txtChapterRawStarts.findIndex((starts) =>
+        starts.includes(rawStart)
+      );
+    }
     if (chapterIndex === -1) {
       return false;
     }

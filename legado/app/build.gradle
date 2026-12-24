@@ -50,7 +50,7 @@ android {
         applicationId "io.legado.app"
         minSdk 21
         targetSdk 36
-        versionCode 10000 + gitCommits
+        versionCode 20000 + gitCommits
         versionName version
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         project.ext.set("archivesBaseName", name + "_" + version)
@@ -143,6 +143,9 @@ android {
     }
 
     sourceSets {
+        main {
+            java.srcDirs += rootProject.file("modules/legado-core/src/main/kotlin/io/legado/core/txt")
+        }
         // Adds exported schema location as test app assets.
         androidTest.assets.srcDirs += files("$projectDir/schemas".toString())
     }
@@ -242,7 +245,6 @@ dependencies {
     implementation(libs.jsoupxpath)
     implementation(project(path: ':modules:book'))
     implementation(project(path: ':modules:rhino'))
-    implementation(project(path: ':modules:legado-core'))
 
     //JS rhino
 

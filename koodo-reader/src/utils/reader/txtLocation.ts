@@ -153,3 +153,141 @@ export async function contentHashV1(rawText: string): Promise<string> {
     byte.toString(16).padStart(2, "0")
   ).join("");
 }
+
+export interface TextRule {
+  id: string;
+  priority: number;
+  target: "body";
+  find: string;
+  put: string;
+}
+
+export interface TextPatch {
+  from: number;
+  to: number;
+  original: string;
+  replacement: string;
+  rule: string;
+}
+
+export function compileBody(raw: string, rules: TextRule[]): TextPatch[] {
+  const patches: TextPatch[] = [];
+  const ids = new Set<string>();
+  const ordered = [...rules].sort(
+    (a, b) =>
+      a.priority - b.priority ||
+      (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+  );
+  for (const r of ordered) {
+    if (
+      typeof r.id !== "string" ||
+      !/^[a-z0-9-]+$/.test(r.id) ||
+      ids.has(r.id) ||
+      r.target !== "body" ||
+      !Number.isSafeInteger(r.priority) ||
+      typeof r.find !== "string" ||
+      !r.find ||
+      typeof r.put !== "string" ||
+      /[\r\n]/.test(r.find + r.put)
+    ) {
+      throw new Error("unsupported rule");
+    }
+    ids.add(r.id);
+    for (
+      let i = 0;
+      (i = raw.indexOf(r.find, i)) >= 0;
+      i += r.find.length
+    ) {
+      const to = i + r.find.length;
+      assertBoundary(raw, i);
+      assertBoundary(raw, to);
+      if (patches.some((p) => p.from < to && i < p.to)) {
+        continue;
+      }
+      patches.push({
+        from: i,
+        to,
+        original: r.find,
+        replacement: r.put,
+        rule: r.id,
+      });
+    }
+  }
+  return patches.sort((a, b) => a.from - b.from);
+}
+
+export function applyApproved(raw: string, approved: TextPatch[]): string {
+  let cursor = 0;
+  const chunks: string[] = [];
+  for (const p of [...approved].sort((a, b) => a.from - b.from)) {
+    assertBoundary(raw, p.from);
+    assertBoundary(raw, p.to);
+    if (
+      p.from < cursor ||
+      p.to <= p.from ||
+      raw.slice(p.from, p.to) !== p.original
+    ) {
+      throw new Error("Stale or overlapping patch");
+    }
+    chunks.push(raw.slice(cursor, p.from), p.replacement);
+    cursor = p.to;
+  }
+  return chunks.join("") + raw.slice(cursor);
+}
+
+export interface EditionMap {
+  next: string;
+  point: (i: number) => { raw: number; status: "exact" | "review" };
+  anchor: (offset: number) => { offset: number; status: "exact" | "review" };
+  range: (
+    lo: number,
+    hi: number
+  ) =>
+    | { status: "review" }
+    | { status: "exact"; lo: number; hi: number };
+}
+
+export function editionMap(raw: string, approved: TextPatch[]): EditionMap {
+  const patches = [...approved].sort((a, b) => a.from - b.from);
+  const next = applyApproved(raw, patches);
+  if (!normalizeV1(next)) {
+    throw new Error("empty result");
+  }
+  function point(i: number): { raw: number; status: "exact" | "review" } {
+    assertBoundary(raw, i);
+    let delta = 0;
+    for (const p of patches) {
+      if (i < p.from) break;
+      if (i < p.to) {
+        return { raw: p.from + delta, status: "review" };
+      }
+      delta += p.replacement.length - (p.to - p.from);
+    }
+    return { raw: i + delta, status: "exact" };
+  }
+  function anchor(offset: number): { offset: number; status: "exact" | "review" } {
+    const mapped = point(toRawOffset(raw, offset));
+    return { offset: toCanonicalOffset(next, mapped.raw), status: mapped.status };
+  }
+  function range(
+    lo: number,
+    hi: number
+  ):
+    | { status: "review" }
+    | { status: "exact"; lo: number; hi: number } {
+    if (hi <= lo) {
+      throw new RangeError("nonempty selection required");
+    }
+    const a = toRawOffset(raw, lo);
+    const b = toRawOffset(raw, hi);
+    if (patches.some((p) => p.from < b && a < p.to)) {
+      return { status: "review" };
+    }
+    return {
+      status: "exact",
+      lo: toCanonicalOffset(next, point(a).raw),
+      hi: toCanonicalOffset(next, point(b).raw),
+    };
+  }
+  return { next, point, anchor, range };
+}

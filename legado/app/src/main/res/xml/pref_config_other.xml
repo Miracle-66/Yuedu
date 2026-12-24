@@ -249,4 +249,32 @@
     </io.legado.app.lib.prefs.PreferenceCategory>
 
 
+    <io.legado.app.lib.prefs.PreferenceCategory
+        android:title="@string/txt_sync_config"
+        app:allowDividerBelow="false"
+        app:iconSpaceReserved="false"
+        app:layout="@layout/view_preference_category">
+
+        <io.legado.app.lib.prefs.Preference
+            android:key="txtSyncBaseUrl"
+            android:title="@string/txt_sync_base_url"
+            app:iconSpaceReserved="false" />
+
+        <io.legado.app.lib.prefs.Preference
+            android:key="txtSyncToken"
+            android:title="@string/txt_sync_token"
+            app:iconSpaceReserved="false" />
+
+        <io.legado.app.lib.prefs.Preference
+            android:key="txtSyncDeviceId"
+            android:title="@string/txt_sync_device_id"
+            app:iconSpaceReserved="false" />
+
+        <io.legado.app.lib.prefs.Preference
+            android:key="txtSyncPull"
+            android:title="@string/txt_sync_pull"
+            app:iconSpaceReserved="false" />
+
+    </io.legado.app.lib.prefs.PreferenceCategory>
+
 </androidx.preference.PreferenceScreen>
