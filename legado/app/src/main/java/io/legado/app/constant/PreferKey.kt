@@ -154,6 +154,7 @@ object PreferKey {
     const val txtSyncToken = "txtSyncToken"
     const val txtSyncDeviceId = "txtSyncDeviceId"
     const val txtSyncPull = "txtSyncPull"
+    const val txtSyncAuto = "txtSyncAuto"
     const val webServiceWakeLock = "webServiceWakeLock"
     const val audioPlayWakeLock = "audioPlayWakeLock"
     const val readAloudWakeLock = "readAloudWakeLock"

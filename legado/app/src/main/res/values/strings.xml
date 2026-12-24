@@ -1396,4 +1396,8 @@
     <string name="txt_sync_sync_result">Sync done: %1$d updated from cloud, %2$d uploaded from local</string>
     <string name="txt_sync_sync_conflicts">%1$d book(s) have conflicts; run cloud progress self-check</string>
     <string name="txt_sync_sync_failed">%1$d book(s) failed to sync</string>
+    <string name="txt_sync_auto">Auto sync with PC</string>
+    <string name="txt_sync_auto_summary">Automatically find the PC sync service on fixed port 8787</string>
+    <string name="txt_sync_auto_connected">Connected to PC sync service: %1$s</string>
+    <string name="txt_sync_auto_failed">PC sync service not found; make sure the PC sync switch is on</string>
 </resources>

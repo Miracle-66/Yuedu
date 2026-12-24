@@ -24,12 +24,24 @@ declare var window: any;
 let configCache: any = {};
 let cloudConfigLocks: { [service: string]: Promise<any> } = {};
 export const changePath = async (newPath: string) => {
-  if (isFolderContainsFile(newPath)) {
-    toast.error(i18n.t("Please select an empty folder"));
+  if (!newPath || !newPath.trim()) {
     return false;
   }
   let oldPath = getStorageLocation() || "";
   const fs = window.electronAPI.fs;
+  const pathApi = window.electronAPI.path;
+  if (oldPath && pathApi.resolve(oldPath) === pathApi.resolve(newPath)) {
+    return true;
+  }
+  if (oldPath && fs.existsSync(oldPath)) {
+    const resolvedOld = pathApi.resolve(oldPath);
+    const resolvedNew = pathApi.resolve(newPath);
+    const sep = resolvedOld.includes("\\") ? "\\" : "/";
+    if (resolvedNew.startsWith(resolvedOld + sep)) {
+      toast.error(i18n.t("The new folder cannot be inside the current library"));
+      return false;
+    }
+  }
   let databaseList = CommonTool.databaseList;
 
   for (let i = 0; i < databaseList.length; i++) {
@@ -40,8 +52,11 @@ export const changePath = async (newPath: string) => {
   }
 
   try {
-    await fs.copy(oldPath, newPath);
-    fs.emptyDirSync(oldPath);
+    fs.mkdirSync(newPath, { recursive: true });
+    if (oldPath && fs.existsSync(oldPath)) {
+      await fs.copy(oldPath, newPath, { overwrite: true });
+      fs.emptyDirSync(oldPath);
+    }
     return true;
   } catch (error) {
     const errorMessage = error instanceof Error ? error.message : String(error);

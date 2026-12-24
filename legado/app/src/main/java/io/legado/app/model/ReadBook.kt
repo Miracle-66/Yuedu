@@ -120,6 +120,8 @@ object ReadBook : CoroutineScope by MainScope() {
     private val txtSyncRetryJobs = ConcurrentHashMap<String, Job>()
     private val txtSyncScope = CoroutineScope(SupervisorJob() + IO)
     private val txtStateLock = Any()
+    @Volatile
+    private var txtAutoDiscoveryAt = 0L
 
     fun resetData(book: Book) {
         releaseAndCancel()
@@ -1108,11 +1110,50 @@ object ReadBook : CoroutineScope by MainScope() {
         }
     }
 
+    private fun requestAutoTxtSyncDiscovery() {
+        val now = System.currentTimeMillis()
+        if (now - txtAutoDiscoveryAt < 60000) return
+        txtAutoDiscoveryAt = now
+        setupAutoTxtSyncAsync()
+    }
+
+    fun setupAutoTxtSyncAsync(onDone: ((Boolean, String?) -> Unit)? = null) {
+        txtSyncScope.launch {
+            val configured = AppConfig.txtSyncBaseUrl.orEmpty().trim()
+            val preferred = if (configured.startsWith("http://") || configured.startsWith("https://")) {
+                listOf(configured)
+            } else {
+                emptyList()
+            }
+            val discovered = TxtSyncDiscovery.discover(preferred)
+            if (discovered != null) {
+                synchronized(txtStateLock) {
+                    AppConfig.txtSyncBaseUrl = discovered
+                    AppConfig.txtSyncToken = TxtSyncDiscovery.TOKEN
+                    AppConfig.txtSyncDeviceId = "android"
+                }
+                withContext(Main) { onDone?.invoke(true, discovered) }
+                val report = syncAllTxtBooksInternal("sync")
+                if (report.appliedUrls.isNotEmpty()) {
+                    val memUrl = this@ReadBook.book?.bookUrl
+                    if (memUrl != null && memUrl in report.appliedUrls) {
+                        appDb.bookDao.getBook(memUrl)?.let { prepareTxtRestore(it) }
+                    }
+                }
+            } else {
+                withContext(Main) { onDone?.invoke(false, null) }
+            }
+        }
+    }
+
     private fun triggerTxtSync(book: Book) {
         if (!book.isLocalTxt) return
-        if (AppConfig.txtSyncBaseUrl.orEmpty().isBlank() ||
-            AppConfig.txtSyncToken.orEmpty().isBlank()
-        ) {
+        val baseUrl = AppConfig.txtSyncBaseUrl.orEmpty()
+        val token = AppConfig.txtSyncToken.orEmpty()
+        if (baseUrl.isBlank() || token.isBlank()) {
+            if (AppConfig.txtSyncAuto) {
+                requestAutoTxtSyncDiscovery()
+            }
             return
         }
         val now = System.currentTimeMillis()
@@ -1426,6 +1467,7 @@ object ReadBook : CoroutineScope by MainScope() {
                         )
                     )
                     if (mode == "sync") {
+                        resetTxtSyncBaseForUpload(fresh.bookUrl)
                         val after = syncTxtProgress(fresh)
                         when {
                             after != null && !after.dirty -> uploaded++
@@ -1524,6 +1566,27 @@ object ReadBook : CoroutineScope by MainScope() {
             checked, same, applied, uploaded, conflicts, failed, authFailed,
             null, diffs, appliedUrls
         )
+    }
+
+    private fun resetTxtSyncBaseForUpload(bookUrl: String) {
+        synchronized(txtStateLock) {
+            val latest = appDb.bookDao.getBook(bookUrl) ?: return
+            val state = TxtProgressSync.stateFromJson(latest.config.txtSyncState) ?: return
+            val reset = state.copy(
+                baseRevision = null,
+                baseOffset = null,
+                inFlight = null,
+                pendingRemote = null,
+                dirty = true,
+                lastError = null,
+                retryAt = null
+            )
+            latest.config.txtSyncState = TxtProgressSync.stateToJson(reset)
+            latest.update()
+            this@ReadBook.book?.takeIf { it.bookUrl == latest.bookUrl }?.let {
+                it.config.txtSyncState = latest.config.txtSyncState
+            }
+        }
     }
 
     private fun applyRemoteProgress(bookUrl: String, remote: TxtSyncRecord): Book? {

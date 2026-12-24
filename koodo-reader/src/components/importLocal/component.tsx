@@ -274,6 +274,9 @@ const ImportLocal = (props: ImportLocalProps) => {
       );
       let isImportPath =
         ConfigService.getReaderConfig("isImportPath") === "yes";
+      if (String(book.format || "").toUpperCase() === "TXT") {
+        isImportPath = false;
+      }
       // A converted book has no readable source file, so its PDF always has to
       // be written into the library; opening it in place is not an option.
       const isPreventAdd =

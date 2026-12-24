@@ -42,6 +42,7 @@ import io.legado.app.utils.removePref
 import io.legado.app.utils.restart
 import io.legado.app.utils.setEdgeEffectColor
 import io.legado.app.utils.showDialogFragment
+import io.legado.app.utils.toastOnUi
 import splitties.init.appCtx
 
 /**
@@ -89,6 +90,9 @@ class OtherConfigFragment : PreferenceFragment(),
             PreferKey.txtSyncDeviceId,
             AppConfig.txtSyncDeviceId.orEmpty().ifBlank { "android" }
         )
+        if (AppConfig.txtSyncAuto && AppConfig.txtSyncBaseUrl.orEmpty().isBlank()) {
+            connectAutoTxtSync()
+        }
         onlyUpdateReadPref = findPreference<Preference>(PreferKey.onlyUpdateRead)?.also {
             it.isVisible = AppConfig.autoRefreshBook
         }
@@ -100,6 +104,20 @@ class OtherConfigFragment : PreferenceFragment(),
         } else {
             "******"
         }
+
+    private fun connectAutoTxtSync() {
+        ReadBook.setupAutoTxtSyncAsync { ok, url ->
+            if (ok) {
+                upPreferenceSummary(PreferKey.txtSyncBaseUrl, url ?: AppConfig.txtSyncBaseUrl)
+                upPreferenceSummary(PreferKey.txtSyncToken, maskedTxtSyncToken())
+                appCtx.toastOnUi(
+                    getString(R.string.txt_sync_auto_connected, url ?: AppConfig.txtSyncBaseUrl)
+                )
+            } else {
+                appCtx.toastOnUi(R.string.txt_sync_auto_failed)
+            }
+        }
+    }
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
@@ -310,6 +328,14 @@ class OtherConfigFragment : PreferenceFragment(),
                 key,
                 AppConfig.txtSyncDeviceId.orEmpty().ifBlank { "android" }
             )
+
+            PreferKey.txtSyncAuto -> {
+                if (AppConfig.txtSyncAuto) {
+                    connectAutoTxtSync()
+                } else {
+                    appCtx.toastOnUi(R.string.txt_sync_auto_summary)
+                }
+            }
         }
     }
 

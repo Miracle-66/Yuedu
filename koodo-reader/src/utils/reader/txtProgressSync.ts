@@ -670,6 +670,71 @@ export async function flushDirtyTxtBooks(
   return results;
 }
 
+export async function seedTxtSyncWithCurrentService(): Promise<
+  TxtSyncResult[]
+> {
+  const config = getTxtSyncConfig();
+  if (!config) {
+    return [];
+  }
+  const baseUrl = normalizeBaseUrl(config.baseUrl);
+  const map = loadStateMap();
+  for (const key of Object.keys(map)) {
+    const initial = map[key];
+    if (!initial) continue;
+    try {
+      const response = await requestJson(
+        `${baseUrl}/v1/txt/${initial.normalizeVersion}/${initial.contentHash}`,
+        config,
+        { method: "GET" }
+      );
+      const latest = getState(key) || initial;
+      if (response.status === 404 && response.data?.code === "NO_PROGRESS") {
+        latest.baseRevision = 0;
+        latest.baseOffset = null;
+        latest.inFlight = null;
+        latest.pendingRemote = null;
+        latest.dirty = true;
+        latest.lastError = null;
+        latest.retryAt = null;
+        saveState(latest);
+      } else if (response.status === 200 && isRemoteRecord(response.data)) {
+        const remote = response.data;
+        if (
+          latest.localOffset === remote.offset ||
+          (!latest.dirty && !latest.pendingRemote)
+        ) {
+          latest.baseRevision = remote.revision;
+          latest.baseOffset = remote.offset;
+          latest.localOffset = remote.offset;
+          latest.dirty = false;
+          latest.inFlight = null;
+          latest.pendingRemote = null;
+          latest.lastError = null;
+          latest.retryAt = null;
+          latest.lastSuccessAt = Date.now();
+          saveState(latest);
+        } else {
+          latest.pendingRemote = {
+            record: remote,
+            localOffset: latest.localOffset,
+          };
+          saveState(latest);
+        }
+      } else if (response.status === 401 || response.status === 403) {
+        latest.lastError = "unauthorized";
+        saveState(latest);
+      }
+    } catch {
+      const latest = getState(key) || initial;
+      latest.lastError = "network";
+      latest.retryAt = Date.now() + 5000;
+      saveState(latest);
+    }
+  }
+  return await flushDirtyTxtBooks(config);
+}
+
 export function startTxtProgressSync(intervalMs = 30000): () => void {
   const timer = setInterval(() => {
     void flushDirtyTxtBooks();

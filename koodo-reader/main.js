@@ -53,6 +53,47 @@ const {
   extractTarByOffsets,
 } = require("./src/utils/main/tar-index");
 const { createLanServer } = require("./scripts/lanServer");
+const { createTxtSyncServer } = require("./scripts/txtSyncServer");
+const http = require("http");
+const FIXED_TXT_SYNC_PORT = 8787;
+const FIXED_TXT_SYNC_TOKEN = "yuedu-local";
+let txtSyncServer = null;
+function getTxtSyncServiceUrls(port) {
+  return getLanTransferUrls(port);
+}
+function probeTxtSyncHealth(port) {
+  return new Promise((resolve) => {
+    const req = http.get(
+      { host: "127.0.0.1", port, path: "/v1/health", timeout: 800 },
+      (res) => {
+        let body = "";
+        res.on("data", (chunk) => {
+          body += chunk;
+        });
+        res.on("end", () => {
+          resolve(res.statusCode === 200 && body.includes("yuedu-sync"));
+        });
+      }
+    );
+    req.on("timeout", () => {
+      req.destroy();
+      resolve(false);
+    });
+    req.on("error", () => resolve(false));
+  });
+}
+function buildTxtSyncServiceInfo(port, external = false) {
+  const urls = getTxtSyncServiceUrls(port);
+  return {
+    running: true,
+    port,
+    token: FIXED_TXT_SYNC_TOKEN,
+    urls,
+    url: urls[0],
+    localUrl: `http://127.0.0.1:${port}`,
+    external,
+  };
+}
 const { runPowerShellScript } = require("./src/utils/main/powershell-util");
 const {
   buildProxyUrl,
@@ -2168,6 +2209,51 @@ const createMainWin = () => {
     mainWin.webContents.openDevTools();
     event.returnvalue = true;
   });
+  ipcMain.handle("txt-sync-service-start", async () => {
+    if (txtSyncServer) {
+      return buildTxtSyncServiceInfo(FIXED_TXT_SYNC_PORT, false);
+    }
+    if (await probeTxtSyncHealth(FIXED_TXT_SYNC_PORT)) {
+      return buildTxtSyncServiceInfo(FIXED_TXT_SYNC_PORT, true);
+    }
+    const progressFile = path.join(
+      app.getPath("userData"),
+      "txt-sync-progress.json"
+    );
+    const server = createTxtSyncServer({
+      port: FIXED_TXT_SYNC_PORT,
+      host: "0.0.0.0",
+      token: FIXED_TXT_SYNC_TOKEN,
+      filePath: progressFile,
+      deviceId: "windows",
+    });
+    try {
+      const info = await server.start();
+      txtSyncServer = server;
+      return buildTxtSyncServiceInfo(info.port, false);
+    } catch (error) {
+      if (error && error.code === "EADDRINUSE") {
+        if (await probeTxtSyncHealth(FIXED_TXT_SYNC_PORT)) {
+          return buildTxtSyncServiceInfo(FIXED_TXT_SYNC_PORT, true);
+        }
+        throw new Error(
+          "Port 8787 is already in use by another program"
+        );
+      }
+      throw error;
+    }
+  });
+  ipcMain.handle("txt-sync-service-stop", async () => {
+    if (txtSyncServer) {
+      await txtSyncServer.stop();
+      txtSyncServer = null;
+    }
+    return true;
+  });
+  ipcMain.handle("txt-sync-service-status", () => {
+    if (!txtSyncServer) return null;
+    return buildTxtSyncServiceInfo(FIXED_TXT_SYNC_PORT, false);
+  });
   ipcMain.handle("lan-transfer-start", async (_event, config) => {
     const books = Array.isArray(config?.books) ? config.books : [];
     if (!books.length || books.length > 200) {
@@ -2613,6 +2699,10 @@ app.on("ready", async () => {
 });
 app.on("before-quit", () => {
   isQuitting = true;
+  if (txtSyncServer) {
+    txtSyncServer.stop().catch(() => undefined);
+    txtSyncServer = null;
+  }
   // 退出时中止还在进行的更新包下载，避免响应回调继续访问已销毁的主窗口
   if (downloadRequest) {
     downloadRequest.destroy();

@@ -133,6 +133,8 @@
       "src/assets/lib/kookit-extra.min.mjs",
       "src/utils/plugins/main/**/*.js",
       "main.js",
+      "scripts/lanServer.js",
+      "scripts/txtSyncServer.js",
       "src/utils/main/**/*.js",
       "preload.js",
       "chat-preload.js"

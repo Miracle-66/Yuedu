@@ -839,6 +839,12 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
             appCtx.putPrefString(PreferKey.txtSyncDeviceId, value)
         }
 
+    var txtSyncAuto
+        get() = appCtx.getPrefBoolean(PreferKey.txtSyncAuto, false)
+        set(value) {
+            appCtx.putPrefBoolean(PreferKey.txtSyncAuto, value)
+        }
+
     val autoUpdateVariant get() = appCtx.getPrefBoolean("autoUpdateVariant", true)
 }
 

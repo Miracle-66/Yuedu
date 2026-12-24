@@ -1290,4 +1290,8 @@
     <string name="txt_sync_sync_result">同步完成：云端更新 %1$d 本，上传本地 %2$d 本</string>
     <string name="txt_sync_sync_conflicts">%1$d 本存在进度冲突，请运行“云端进度自检”</string>
     <string name="txt_sync_sync_failed">%1$d 本同步失败</string>
+    <string name="txt_sync_auto">自动连接电脑同步</string>
+    <string name="txt_sync_auto_summary">打开后自动发现电脑端固定端口 8787 的同步服务</string>
+    <string name="txt_sync_auto_connected">已连接电脑同步服务：%1$s</string>
+    <string name="txt_sync_auto_failed">未发现电脑端同步服务，请确认电脑端已打开同步开关</string>
 </resources>

@@ -255,6 +255,13 @@
         app:iconSpaceReserved="false"
         app:layout="@layout/view_preference_category">
 
+        <io.legado.app.lib.prefs.SwitchPreference
+            android:defaultValue="false"
+            android:key="txtSyncAuto"
+            android:summary="@string/txt_sync_auto_summary"
+            android:title="@string/txt_sync_auto"
+            app:iconSpaceReserved="false" />
+
         <io.legado.app.lib.prefs.Preference
             android:key="txtSyncBaseUrl"
             android:title="@string/txt_sync_base_url"

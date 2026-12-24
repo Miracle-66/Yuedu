@@ -46,7 +46,14 @@ import {
   configureTxtSync,
   flushDirtyTxtBooks,
   getTxtSyncConfig,
+  seedTxtSyncWithCurrentService,
 } from "../../../utils/reader/txtProgressSync";
+import {
+  applyTxtCleanRules,
+  getTxtCleanRules,
+  resetTxtCleanRules,
+  saveTxtCleanRules,
+} from "../../../utils/reader/txtCleanRules";
 
 export interface SettingInfoState {
   storageLocation: string;
@@ -67,6 +74,10 @@ export interface SettingInfoState {
   isEnableAnkiSync: boolean;
 
   isEnableSiYuanSync: boolean;
+  showCleanRules?: boolean;
+  cleanRulesText?: string;
+  cleanStatus?: string;
+  txtSyncServiceInfo?: any;
   [key: string]: any;
 }
 
@@ -139,6 +150,19 @@ const DataSetting = () => {
           .then((info: any) => {
             if (info) {
               setState({ lanTransferInfo: info });
+            }
+          })
+          .catch(() => undefined);
+        window.electronAPI
+          .invoke("txt-sync-service-status")
+          .then((info: any) => {
+            if (info) {
+              setState({ txtSyncServiceInfo: info });
+              configureTxtSync({
+                baseUrl: info.localUrl || `http://127.0.0.1:${info.port}`,
+                token: info.token,
+                deviceId: "windows",
+              });
             }
           })
           .catch(() => undefined);
@@ -357,13 +381,30 @@ const DataSetting = () => {
   };
 
   const handleStartLanTransfer = async () => {
-    const txtBooks = (books || [])
-      .filter((book: any) => String(book.format || "").toUpperCase() === "TXT")
-      .map((book: any) => ({
-        name: book.name,
-        path: BookUtil.getBookPath(book),
-        encoding: book.charset || "utf-8",
-      }))
+    let storedBooks: any[] = [];
+    try {
+      storedBooks = (await DatabaseService.getAllRecords("books")) || [];
+    } catch (error) {
+      console.error("Failed to load books for LAN transfer:", error);
+    }
+    const sourceBooks = storedBooks.length ? storedBooks : books || [];
+    const txtBooks = sourceBooks
+      .filter(
+        (book: any) =>
+          String(book.format || "").toUpperCase() === "TXT" ||
+          /\.txt$/i.test(String(book.path || ""))
+      )
+      .map((book: any) => {
+        let bookPath = BookUtil.getBookPath(book);
+        if (!bookPath && book.path) {
+          bookPath = book.path;
+        }
+        return {
+          name: book.name,
+          path: bookPath,
+          encoding: book.charset || "utf-8",
+        };
+      })
       .filter((book: any) => !!book.path);
     if (!txtBooks.length) {
       toast.error(t("No TXT books available"));
@@ -395,6 +436,10 @@ const DataSetting = () => {
 
   const handleTxtSyncNow = async () => {
     const results = await flushDirtyTxtBooks();
+    if (!results.length) {
+      toast.success(t("No pending TXT progress to sync"));
+      return;
+    }
     if (results.some((item) => item.status === "conflict")) {
       toast.error(t("Sync conflict"));
     } else if (results.some((item) => item.status === "auth_error")) {
@@ -402,6 +447,138 @@ const DataSetting = () => {
     } else {
       toast.success(t("Sync complete"));
     }
+  };
+
+  const handleToggleLocalTxtSyncService = async () => {
+    if (!isElectron) {
+      return;
+    }
+    if (stateRef.current.txtSyncServiceInfo) {
+      try {
+        await window.electronAPI.invoke("txt-sync-service-stop");
+      } catch (error) {
+        console.error("Failed to stop TXT sync service:", error);
+      }
+      ConfigService.setReaderConfig("localTxtSync", "no");
+      setState({ txtSyncServiceInfo: null });
+      toast.success(t("TXT sync service stopped"));
+      return;
+    }
+    try {
+      const info = await window.electronAPI.invoke("txt-sync-service-start");
+      configureTxtSync({
+        baseUrl: info.localUrl || `http://127.0.0.1:${info.port}`,
+        token: info.token,
+        deviceId: "windows",
+      });
+      ConfigService.setReaderConfig("localTxtSync", "yes");
+      setState({ txtSyncServiceInfo: info });
+      toast.success(t("TXT sync service started"));
+      void seedTxtSyncWithCurrentService();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : String(error));
+    }
+  };
+
+  const handleToggleCleanRules = () => {
+    const opening = !stateRef.current.showCleanRules;
+    if (opening) {
+      setState({
+        showCleanRules: true,
+        cleanRulesText: JSON.stringify(getTxtCleanRules(), null, 2),
+      });
+    } else {
+      setState({ showCleanRules: false });
+    }
+  };
+
+  const handleSaveCleanRules = () => {
+    try {
+      const parsed = JSON.parse(stateRef.current.cleanRulesText || "[]");
+      if (!Array.isArray(parsed)) {
+        throw new Error("Invalid rules");
+      }
+      saveTxtCleanRules(parsed);
+      setState({ cleanRulesText: JSON.stringify(parsed, null, 2) });
+      toast.success(t("Change successful"));
+    } catch (error) {
+      console.error("Invalid TXT cleanup rules:", error);
+      toast.error(t("Invalid rule JSON"));
+    }
+  };
+
+  const handleResetCleanRules = () => {
+    const rules = resetTxtCleanRules();
+    setState({ cleanRulesText: JSON.stringify(rules, null, 2) });
+    toast.success(t("Change successful"));
+  };
+
+  const handleCleanLibraryTxt = async () => {
+    if (!isElectron) {
+      return;
+    }
+    const confirmed = await vexComfirmAsync(
+      t(
+        "Cleaning will modify TXT files in the library and keep .bak backups. Continue?"
+      ),
+      "Confirm",
+      "Cancel"
+    );
+    if (!confirmed) {
+      return;
+    }
+    const rules = getTxtCleanRules();
+    const fs = window.electronAPI.fs;
+    const booksFromDb: any[] =
+      (await DatabaseService.getAllRecords("books")) || [];
+    let cleaned = 0;
+    let skipped = 0;
+    let failed = 0;
+    for (const record of booksFromDb) {
+      if (String(record.format || "").toUpperCase() !== "TXT") {
+        continue;
+      }
+      const filePath = BookUtil.getBookPath(record);
+      if (!filePath || !fs.existsSync(filePath)) {
+        failed++;
+        continue;
+      }
+      try {
+        const raw = fs.readFileSync(filePath);
+        const charset = String(record.charset || "utf-8").toLowerCase();
+        let text = "";
+        try {
+          text = new TextDecoder(charset).decode(raw);
+        } catch {
+          text = new TextDecoder("utf-8").decode(raw);
+        }
+        const result = applyTxtCleanRules(text, rules);
+        if (!result.changed) {
+          skipped++;
+          continue;
+        }
+        const backupPath = filePath + ".bak";
+        if (!fs.existsSync(backupPath)) {
+          fs.copyFileSync(filePath, backupPath);
+        }
+        const output = new TextEncoder().encode(result.text);
+        fs.writeFileSync(filePath, output);
+        record.size = output.length;
+        record.charset = "UTF-8";
+        await DatabaseService.saveRecord(record, "books");
+        cleaned++;
+      } catch (error) {
+        console.error("TXT cleanup failed:", error);
+        failed++;
+      }
+    }
+    const summary = t(
+      "Cleaned {{cleaned}} book(s), skipped {{skipped}}, failed {{failed}}",
+      { cleaned, skipped, failed }
+    );
+    setState({ cleanStatus: summary });
+    toast.success(summary);
+    handleFetchBooks();
   };
 
   const handleDataSetting = async (item: any) => {
@@ -600,6 +777,28 @@ const DataSetting = () => {
     }
     ConfigService.setItem("storageLocation", newPath);
     setState({ storageLocation: newPath });
+    try {
+      const fs = window.electronAPI.fs;
+      const pathApi = window.electronAPI.path;
+      const bookDir = pathApi.join(newPath, "book");
+      fs.mkdirSync(bookDir, { recursive: true });
+      const records: any[] =
+        (await DatabaseService.getAllRecords("books")) || [];
+      for (const record of records) {
+        if (!record.key || !record.format) continue;
+        const target = pathApi.join(
+          bookDir,
+          `${record.key}.${String(record.format).toLowerCase()}`
+        );
+        if (!fs.existsSync(target) && record.path && fs.existsSync(record.path)) {
+          fs.copyFileSync(record.path, target);
+          record.size = fs.statSync(target).size;
+          await DatabaseService.saveRecord(record, "books");
+        }
+      }
+    } catch (error) {
+      console.error("Failed to migrate linked books:", error);
+    }
     let targetDrive = ConfigService.getItem("defaultSyncOption");
     await ipcRenderer.invoke("cloud-close", {
       service: targetDrive,
@@ -716,9 +915,49 @@ const DataSetting = () => {
     handleFetchBooks();
   };
   const render = () => {
+    const bookFolderPath =
+      stateRef.current.storageLocation && window.electronAPI?.path
+        ? window.electronAPI.path.join(
+            stateRef.current.storageLocation,
+            "book"
+          )
+        : "";
     return (
       <>
         {renderSwitchOption(dataSettingList)}
+        {isElectron && (
+          <>
+            <div className="setting-dialog-new-title">
+              <Trans>Auto TXT sync service</Trans>
+              <div style={{ display: "flex", justifyContent: "flex-end" }}>
+                <span
+                  className="change-location-button"
+                  onClick={handleToggleLocalTxtSyncService}
+                >
+                  {stateRef.current.txtSyncServiceInfo ? (
+                    <Trans>Stop</Trans>
+                  ) : (
+                    <Trans>Start</Trans>
+                  )}
+                </span>
+              </div>
+            </div>
+            <p className="setting-option-subtitle">
+              <Trans>
+                Start the built-in sync service on port 8787 and connect
+                automatically; no manual address or token is needed.
+              </Trans>
+            </p>
+            {stateRef.current.txtSyncServiceInfo && (
+              <div className="setting-dialog-location-title">
+                {t("Service address")}:{" "}
+                {(stateRef.current.txtSyncServiceInfo.urls || []).join(" / ")}{" "}
+                · {t("Fixed port")}: {stateRef.current.txtSyncServiceInfo.port}{" "}
+                · {t("Fixed token")}: {stateRef.current.txtSyncServiceInfo.token}
+              </div>
+            )}
+          </>
+        )}
         <div className="setting-dialog-new-title">
           <Trans>TXT progress sync</Trans>
           <div style={{ display: "flex", justifyContent: "flex-end" }}>
@@ -742,6 +981,70 @@ const DataSetting = () => {
             Sync TXT reading positions through your own HTTPS progress service.
           </Trans>
         </p>
+        <div className="setting-dialog-new-title">
+          <Trans>TXT cleanup</Trans>
+          <div style={{ display: "flex", justifyContent: "flex-end" }}>
+            <span
+              className="change-location-button"
+              style={{ marginRight: "10px" }}
+              onClick={handleToggleCleanRules}
+            >
+              <Trans>Configure rules</Trans>
+            </span>
+            <span
+              className="change-location-button"
+              onClick={handleCleanLibraryTxt}
+            >
+              <Trans>Clean library TXT</Trans>
+            </span>
+          </div>
+        </div>
+        <p className="setting-option-subtitle">
+          <Trans>
+            Apply editable regex rules to library TXT files to remove ads,
+            watermarks and duplicate chapter titles; a .bak backup is kept.
+          </Trans>
+        </p>
+        {stateRef.current.showCleanRules && (
+          <div
+            className="setting-dialog-location-title"
+            style={{ display: "block" }}
+          >
+            <textarea
+              value={stateRef.current.cleanRulesText || "[]"}
+              onChange={(event) =>
+                setState({ cleanRulesText: event.target.value })
+              }
+              spellCheck={false}
+              style={{
+                width: "100%",
+                minHeight: "180px",
+                fontFamily: "monospace",
+                fontSize: "12px",
+                boxSizing: "border-box",
+              }}
+            />
+            <div style={{ display: "flex", gap: "10px", marginTop: "6px" }}>
+              <span
+                className="change-location-button"
+                onClick={handleSaveCleanRules}
+              >
+                <Trans>Save rules</Trans>
+              </span>
+              <span
+                className="change-location-button"
+                onClick={handleResetCleanRules}
+              >
+                <Trans>Restore defaults</Trans>
+              </span>
+            </div>
+          </div>
+        )}
+        {stateRef.current.cleanStatus && (
+          <div className="setting-dialog-location-title">
+            {stateRef.current.cleanStatus}
+          </div>
+        )}
         {isElectron && (
           <>
             <div className="setting-dialog-new-title">
@@ -788,7 +1091,20 @@ const DataSetting = () => {
             <div className="setting-dialog-new-title">
               <Trans>Change storage location</Trans>
               <div style={{ display: "flex", justifyContent: "flex-end" }}>
-                {" "}
+                {bookFolderPath && (
+                  <span
+                    className="change-location-button"
+                    onClick={() => {
+                      window.electronAPI.invoke("open-explorer-folder", {
+                        path: bookFolderPath,
+                        isFolder: true,
+                      });
+                    }}
+                    style={{ marginRight: "10px" }}
+                  >
+                    <Trans>Open book folder</Trans>
+                  </span>
+                )}
                 <span
                   className="change-location-button"
                   onClick={() => {
@@ -814,14 +1130,19 @@ const DataSetting = () => {
             </div>
             <p className="setting-option-subtitle">
               <Trans>
-                {
-                  "Modify the storage location of the library, and the library will be moved to the new location. Please ensure that the new folder is empty"
-                }
+                Imported books are saved automatically in the book folder below.
+                Changing the location migrates existing books to the new folder;
+                empty or existing folders are both supported.
               </Trans>
             </p>
             <div className="setting-dialog-location-title">
-              {stateRef.current.storageLocation}
+              {t("Data folder")}: {stateRef.current.storageLocation}
             </div>
+            {bookFolderPath && (
+              <div className="setting-dialog-location-title">
+                {t("Book folder")}: {bookFolderPath}
+              </div>
+            )}
           </>
         )}
         {stateRef.current.storageLocation && (
