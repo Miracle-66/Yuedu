@@ -31,10 +31,12 @@ import {
   confirmBrowserStorageWarningAsync,
   getBookPartialMd5,
   getTaskStats,
+  isTxtSyncEnabled,
   scanFolderForNewBooks,
   showTaskProgress,
   AUTO_IMPORT_FOLDERS_KEY,
 } from "../../utils/common";
+import { checkTxtSyncAll } from "../../utils/reader/txtProgressSync";
 import { driveList } from "../../constants/driveList";
 import { LocalFileManager } from "../../utils/file/localFile";
 import TokenService from "../../utils/storage/tokenService";
@@ -232,6 +234,13 @@ const Header = (props: HeaderProps) => {
     if (ConfigService.getReaderConfig("isEnableKoReaderSync") !== "yes") {
       return;
     }
+    if (isTxtSyncEnabled()) {
+      toast.error(
+        t("TXT progress sync is the only progress source for TXT books"),
+        { id: "koreader-sync", duration: 6000 }
+      );
+      return;
+    }
 
     toast.loading(t("Start syncing") + " (KOReader)", {
       id: "koreader-sync",
@@ -261,6 +270,44 @@ const Header = (props: HeaderProps) => {
           id: "koreader-sync",
           duration: 6000,
         }
+      );
+    }
+  };
+
+  const handleTxtSyncCheck = async () => {
+    toast.loading(t("Checking TXT progress") + "...", {
+      id: "txt-sync",
+      position: "bottom-center",
+    });
+    try {
+      const report = await checkTxtSyncAll();
+      if (report.requiresConfig) {
+        toast.error(t("No TXT progress service configured"), {
+          id: "txt-sync",
+          duration: 6000,
+        });
+        return;
+      }
+      if (report.applied > 0) {
+        handleFetchBooks();
+      }
+      toast(
+        t("Checked {{checked}} books: {{applied}} pulled, {{uploaded}} pushed, {{conflicts}} conflicts, {{failed}} failed", {
+          checked: report.checked,
+          applied: report.applied,
+          uploaded: report.uploaded,
+          conflicts: report.conflicts,
+          failed: report.failed,
+        }),
+        { id: "txt-sync", duration: 6000 }
+      );
+    } catch (error) {
+      console.error(error);
+      toast.error(
+        t("Sync failed") +
+          ": " +
+          (error instanceof Error ? error.message : String(error)),
+        { id: "txt-sync", duration: 6000 }
       );
     }
   };
@@ -361,7 +408,6 @@ const Header = (props: HeaderProps) => {
       timerRef.current = await showTaskProgress(handleSyncStateChange);
       if (!timerRef.current) {
         setIsSync(false);
-        handleKOReaderSync();
         return false;
       }
 
@@ -371,14 +417,12 @@ const Header = (props: HeaderProps) => {
       if (!res) {
         clearInterval(timerRef.current);
         setIsSync(false);
-        handleKOReaderSync();
         return false;
       }
       let compareResult = await getCompareResult();
       await handleSync(compareResult);
       clearInterval(timerRef.current);
       setIsSync(false);
-      handleKOReaderSync();
     } catch (error) {
       console.error(error);
       toast.error(
@@ -388,7 +432,6 @@ const Header = (props: HeaderProps) => {
       );
       clearInterval(timerRef.current);
       setIsSync(false);
-      handleKOReaderSync();
       return false;
     } finally {
       isSyncingRef.current = false;
@@ -715,19 +758,34 @@ const Header = (props: HeaderProps) => {
         <div
           className="setting-icon-container"
           onClick={async () => {
+            if (isTxtSyncEnabled()) {
+              setIsSync(true);
+              await handleTxtSyncCheck();
+              setIsSync(false);
+              return;
+            }
             if (
               ConfigService.getReaderConfig("isEnableKoReaderSync") === "yes"
             ) {
               setIsSync(true);
               await handleKOReaderSync();
               setIsSync(false);
+              return;
             }
+            toast(t("No progress service is turned on"), { duration: 4000 });
           }}
           style={{ marginTop: "2px" }}
         >
           <span
             data-tooltip-id="my-tooltip"
-            data-tooltip-content={t("Sync")}
+            data-tooltip-content={
+              isTxtSyncEnabled()
+                ? t("Check TXT progress now")
+                : ConfigService.getReaderConfig("isEnableKoReaderSync") ===
+                  "yes"
+                  ? t("Start syncing") + " (KOReader)"
+                  : t("No progress service is turned on")
+            }
             data-tooltip-place="left"
           >
             <span

@@ -86,11 +86,6 @@ export const generalSettingList = [
   },
   {
     isElectron: true,
-    title: "Delete original file when permanently deleting books",
-    propName: "isDeleteOriginal",
-  },
-  {
-    isElectron: true,
     title: "Open url with built-in browser",
     propName: "isUseBuiltIn",
   },
@@ -129,7 +124,7 @@ export const dataSettingList = [
   {
     isElectron: false,
     title: "Auto sync reading progress with KOReader",
-    desc: "Clicking the sync button will sync reading progress between Koodo Reader and KOReader with KOReader sync server.",
+    desc: "Legacy protocol for the sync server. It is unavailable while TXT progress sync is on, because TXT books keep a single progress source.",
     propName: "isEnableKoReaderSync",
   },
 ];

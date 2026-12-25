@@ -8,6 +8,7 @@ import io.legado.app.data.appDb
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookProgress
 import io.legado.app.exception.NoStackTraceException
+import io.legado.app.help.book.isLocalTxt
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.storage.Backup
 import io.legado.app.help.storage.Restore
@@ -37,6 +38,15 @@ import java.io.File
 /**
  * webDav初始化会访问网络,不要放到主线程
  */
+internal fun shouldDownloadWebDavProgress(
+    remoteLastModify: Long?,
+    localSyncTime: Long
+): Boolean {
+    // 无远端记录，或本地同步时间不小于上传时间 -> 跳过当前这本书（不中断其它书籍）
+    remoteLastModify ?: return false
+    return remoteLastModify > localSyncTime
+}
+
 object AppWebDav {
     private const val defaultWebDavUrl = "https://dav.jianguoyun.com/dav/"
     private val bookProgressUrl get() = "${rootWebDavUrl}bookProgress/"
@@ -246,6 +256,7 @@ object AppWebDav {
     ) {
         val authorization = authorization ?: return
         if (!AppConfig.syncBookProgress) return
+        if (book.isLocalTxt) return
         if (!NetworkUtils.isAvailable()) return
         try {
             val bookProgress = BookProgress(book)
@@ -264,6 +275,9 @@ object AppWebDav {
         try {
             val authorization = authorization ?: return
             if (!AppConfig.syncBookProgress) return
+            if (appDb.bookDao.getBook(bookProgress.name, bookProgress.author)?.isLocalTxt == true) {
+                return
+            }
             if (!NetworkUtils.isAvailable()) return
             val json = GSON.toJson(bookProgress)
             val url = getProgressUrl(bookProgress.name, bookProgress.author)
@@ -287,6 +301,7 @@ object AppWebDav {
      * 获取书籍进度
      */
     suspend fun getBookProgress(book: Book): BookProgress? {
+        if (book.isLocalTxt) return null
         val url = getProgressUrl(book.name, book.author)
         kotlin.runCatching {
             val authorization = authorization ?: return null
@@ -312,12 +327,11 @@ object AppWebDav {
             map[it.displayName] = it
         }
         appDb.bookDao.all.forEach { book ->
+            if (book.isLocalTxt) return@forEach
             val progressFileName = getProgressFileName(book.name, book.author)
             val webDavFile = map[progressFileName]
-            webDavFile ?: return
-            if (webDavFile.lastModify <= book.syncTime) {
-                //本地同步时间大于上传时间不用同步
-                return
+            if (!shouldDownloadWebDavProgress(webDavFile?.lastModify, book.syncTime)) {
+                return@forEach
             }
             getBookProgress(book)?.let { bookProgress ->
                 if (bookProgress.durChapterIndex > book.durChapterIndex

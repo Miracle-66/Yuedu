@@ -58,6 +58,9 @@ const http = require("http");
 const FIXED_TXT_SYNC_PORT = 8787;
 const FIXED_TXT_SYNC_TOKEN = "yuedu-local";
 let txtSyncServer = null;
+function getTxtSyncProgressFile() {
+  return path.join(app.getPath("userData"), "txt-sync-progress.json");
+}
 function getTxtSyncServiceUrls(port) {
   return getLanTransferUrls(port);
 }
@@ -2216,10 +2219,7 @@ const createMainWin = () => {
     if (await probeTxtSyncHealth(FIXED_TXT_SYNC_PORT)) {
       return buildTxtSyncServiceInfo(FIXED_TXT_SYNC_PORT, true);
     }
-    const progressFile = path.join(
-      app.getPath("userData"),
-      "txt-sync-progress.json"
-    );
+    const progressFile = getTxtSyncProgressFile();
     const server = createTxtSyncServer({
       port: FIXED_TXT_SYNC_PORT,
       host: "0.0.0.0",
@@ -2379,7 +2379,30 @@ const createMainWin = () => {
     } catch (error) {
       console.error(error);
     }
+    // The hosted progress store belongs to the library being destroyed, and
+    // Windows only lets it go once the server has released its handle.
+    try {
+      if (txtSyncServer) {
+        await txtSyncServer.stop();
+        txtSyncServer = null;
+      }
+      const progressFile = getTxtSyncProgressFile();
+      if (fs.existsSync(progressFile)) fs.unlinkSync(progressFile);
+    } catch (error) {
+      console.error(error);
+    }
     store.clear();
+  });
+  ipcMain.handle("clear-data-targets", async (event, config) => {
+    const storagePath =
+      config && typeof config.storagePath === "string" && config.storagePath
+        ? config.storagePath
+        : dataPath;
+    return {
+      storagePath,
+      ttsPath: path.join(dirPath, "tts"),
+      configPath: configDir,
+    };
   });
   ipcMain.handle("new-tab", (event, config) => {
     if (mainWin) {

@@ -1,13 +1,18 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   acceptRemoteTxtBook,
   clearTxtSyncState,
   configureTxtSync,
+  dropTxtSyncState,
   getTxtSyncState,
+  listTxtSyncBookKeys,
   markLocalTxtProgress,
+  pauseTxtSyncQueue,
   previewRemoteTxtBook,
   pullTxtBook,
   resolveTxtConflict,
+  setTxtSyncGate,
+  setTxtSyncNamespace,
   syncTxtBook,
 } from "./txtProgressSync";
 
@@ -36,6 +41,25 @@ let clock = 1;
 let putGate:
   | { started: () => void; release: Promise<void> }
   | null = null;
+let getGate:
+  | { started: () => void; release: Promise<void> }
+  | null = null;
+
+function deferred() {
+  let startedResolve!: () => void;
+  let releaseResolve!: () => void;
+  const started = new Promise<void>((resolve) => {
+    startedResolve = resolve;
+  });
+  const release = new Promise<void>((resolve) => {
+    releaseResolve = resolve;
+  });
+  return {
+    gate: { started: startedResolve, release },
+    started,
+    release: releaseResolve,
+  };
+}
 
 function jsonResponse(status: number, data: unknown) {
   return {
@@ -47,6 +71,12 @@ function jsonResponse(status: number, data: unknown) {
 const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
   if (init?.method === "GET") {
     if (url.includes("/v1/txt/1/")) {
+      if (getGate) {
+        const gate = getGate;
+        getGate = null;
+        gate.started();
+        await gate.release;
+      }
       if (!remote) return jsonResponse(404, { code: "NO_PROGRESS" });
       return jsonResponse(200, remote);
     }
@@ -112,6 +142,7 @@ describe("txt progress sync queue", () => {
     storage.clear();
     remote = null;
     putGate = null;
+    getGate = null;
     clock += 1;
     fetchMock.mockClear();
     configureTxtSync({
@@ -235,5 +266,135 @@ describe("txt progress sync queue", () => {
     markLocalTxtProgress(input);
     expect((await syncTxtBook(bookKey)).status).toBe("unconfigured");
     expect((await pullTxtBook(bookKey)).status).toBe("unconfigured");
+  });
+});
+
+describe("txt sync library boundary", () => {
+  beforeEach(() => {
+    storage.clear();
+    remote = null;
+    putGate = null;
+    getGate = null;
+    fetchMock.mockClear();
+    setTxtSyncGate(null);
+    setTxtSyncNamespace("");
+    pauseTxtSyncQueue(false);
+    configureTxtSync({
+      baseUrl: "http://sync.test/",
+      token: "token",
+      deviceId: "windows",
+    });
+  });
+  afterEach(() => {
+    setTxtSyncGate(null);
+    setTxtSyncNamespace("");
+    pauseTxtSyncQueue(false);
+  });
+
+  it("sends no request for a book the gate refuses", async () => {
+    markLocalTxtProgress(input);
+    setTxtSyncGate((key) => key !== bookKey);
+    expect((await syncTxtBook(bookKey)).status).toBe("skipped");
+    expect((await pullTxtBook(bookKey)).status).toBe("skipped");
+    expect((await previewRemoteTxtBook(bookKey)).status).toBe("skipped");
+    expect(fetchMock).not.toHaveBeenCalled();
+    setTxtSyncGate(null);
+    expect((await syncTxtBook(bookKey)).status).toBe("synced");
+    expect(fetchMock).toHaveBeenCalled();
+  });
+
+  it("treats a throwing gate as a refusal", async () => {
+    markLocalTxtProgress(input);
+    setTxtSyncGate(() => {
+      throw new Error("library unavailable");
+    });
+    expect((await syncTxtBook(bookKey)).status).toBe("skipped");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("keeps the pending queue per library folder", () => {
+    setTxtSyncNamespace("D:/LibraryA/");
+    markLocalTxtProgress(input);
+    expect(storage.has("yuedu.txtSync.state.D:/LibraryA")).toBe(true);
+    expect(listTxtSyncBookKeys()).toEqual([bookKey]);
+
+    setTxtSyncNamespace("D:/LibraryB");
+    expect(getTxtSyncState(bookKey)).toBeNull();
+    expect(listTxtSyncBookKeys()).toEqual([]);
+
+    // A response that arrives after the switch must not write into the
+    // library the request was made for.
+    pauseTxtSyncQueue(true);
+    markLocalTxtProgress({ ...input, offset: 400 });
+    expect(storage.has("yuedu.txtSync.state.D:/LibraryB")).toBe(false);
+    pauseTxtSyncQueue(false);
+    markLocalTxtProgress({ ...input, offset: 400 });
+    expect(getTxtSyncState(bookKey)?.localOffset).toBe(400);
+
+    dropTxtSyncState(bookKey);
+    expect(getTxtSyncState(bookKey)).toBeNull();
+    expect(storage.has("yuedu.txtSync.state.D:/LibraryA")).toBe(true);
+  });
+
+  it("drops a late upload receipt after the library folder switched", async () => {
+    setTxtSyncNamespace("D:/LibraryA");
+    markLocalTxtProgress(input);
+    const { gate, started, release } = deferred();
+    putGate = gate;
+    const syncPromise = syncTxtBook(bookKey);
+    await started;
+    const before = storage.get("yuedu.txtSync.state.D:/LibraryA");
+    setTxtSyncNamespace("D:/LibraryB");
+    release();
+    expect((await syncPromise).status).toBe("skipped");
+    expect(storage.get("yuedu.txtSync.state.D:/LibraryA")).toBe(before);
+    expect(storage.has("yuedu.txtSync.state.D:/LibraryB")).toBe(false);
+    expect(getTxtSyncState(bookKey)).toBeNull();
+  });
+
+  it("drops a late pull receipt after the library folder switched", async () => {
+    remote = {
+      offset: 600,
+      totalLength: 1000,
+      revision: 3,
+      deviceId: "android",
+      mutationId: "phone-3",
+      updatedAt: "2026-12-24T00:00:00Z",
+    };
+    setTxtSyncNamespace("D:/LibraryA");
+    markLocalTxtProgress(input);
+    const { gate, started, release } = deferred();
+    getGate = gate;
+    const pullPromise = pullTxtBook(bookKey);
+    await started;
+    setTxtSyncNamespace("D:/LibraryB");
+    release();
+    expect((await pullPromise).status).toBe("skipped");
+    const libraryA = JSON.parse(
+      storage.get("yuedu.txtSync.state.D:/LibraryA") || "{}"
+    );
+    expect(libraryA[bookKey].baseRevision).toBeNull();
+    expect(storage.has("yuedu.txtSync.state.D:/LibraryB")).toBe(false);
+  });
+
+  it("drops a late preview receipt after the library folder switched", async () => {
+    remote = {
+      offset: 600,
+      totalLength: 1000,
+      revision: 3,
+      deviceId: "android",
+      mutationId: "phone-3",
+      updatedAt: "2026-12-24T00:00:00Z",
+    };
+    setTxtSyncNamespace("D:/LibraryA");
+    markLocalTxtProgress(input);
+    const { gate, started, release } = deferred();
+    getGate = gate;
+    const previewPromise = previewRemoteTxtBook(bookKey);
+    await started;
+    setTxtSyncNamespace("D:/LibraryB");
+    release();
+    expect((await previewPromise).status).toBe("skipped");
+    expect(storage.has("yuedu.txtSync.state.D:/LibraryB")).toBe(false);
   });
 });

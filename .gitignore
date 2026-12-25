@@ -25,6 +25,8 @@ release/
 /backups/
 __pycache__/
 *.pyc
+/tmp-verify-*
+/koodo-reader/tmp-*
 *.log
 .local.properties
 local.properties

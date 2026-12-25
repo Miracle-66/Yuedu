@@ -102,6 +102,8 @@ object Restore {
         val aes = BackupAES()
         fileToListT<Book>(path, "bookshelf.json")?.let {
             it.forEach { book ->
+                // 丢弃备份中的 TXT 同步队列/状态，防止换设备后重放其它设备的请求或冒充其身份
+                book.readConfig?.txtSyncState = null
                 book.upType()
             }
             it.filter { book -> book.isLocal }

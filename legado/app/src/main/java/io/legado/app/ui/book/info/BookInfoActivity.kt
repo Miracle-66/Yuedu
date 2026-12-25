@@ -64,6 +64,7 @@ import io.legado.app.lib.theme.backgroundColor
 import io.legado.app.lib.theme.bottomBackground
 import io.legado.app.lib.theme.getPrimaryTextColor
 import io.legado.app.model.BookCover
+import io.legado.app.model.ReadBook
 import io.legado.app.model.remote.RemoteBookWebDav
 import io.legado.app.ui.about.AppLogDialog
 import io.legado.app.ui.book.audio.AudioPlayActivity
@@ -274,6 +275,8 @@ class BookInfoActivity :
             viewModel.bookSource != null
         menu.findItem(R.id.menu_split_long_chapter)?.isVisible =
             viewModel.bookData.value?.isLocalTxt ?: false
+        menu.findItem(R.id.menu_pull_txt_progress)?.isVisible =
+            viewModel.bookData.value?.isLocalTxt ?: false
         menu.findItem(R.id.menu_upload)?.isVisible =
             viewModel.bookData.value?.isLocal ?: false
         menu.findItem(R.id.menu_delete_alert)?.isChecked =
@@ -304,6 +307,8 @@ class BookInfoActivity :
                     }
                 }
             }
+
+            R.id.menu_pull_txt_progress -> pullTxtProgressForBook()
 
             R.id.menu_share_it -> {
                 viewModel.getBook()?.let {
@@ -410,6 +415,55 @@ class BookInfoActivity :
             }
         }
         return super.onCompatOptionsItemSelected(item)
+    }
+
+    private fun pullTxtProgressForBook() {
+        val book = viewModel.getBook() ?: return
+        if (!AppConfig.txtSyncEnabled) {
+            toastOnUi(R.string.txt_sync_disabled)
+            return
+        }
+        if (AppConfig.txtSyncBaseUrl.orEmpty().isBlank() ||
+            AppConfig.txtSyncToken.orEmpty().isBlank()
+        ) {
+            toastOnUi(R.string.txt_sync_not_configured)
+            return
+        }
+        toastOnUi(R.string.txt_sync_checking)
+        ReadBook.checkTxtProgressForBook(book) { preview ->
+            if (isFinishing || isDestroyed) return@checkTxtProgressForBook
+            when (preview.kind) {
+                "disabled" -> toastOnUi(R.string.txt_sync_disabled)
+                "not_configured" -> toastOnUi(R.string.txt_sync_not_configured)
+                "not_txt", "no_state" -> toastOnUi(R.string.txt_sync_no_book)
+                "auth_error" -> toastOnUi(R.string.txt_sync_pull_auth)
+                "retry" -> toastOnUi(R.string.txt_sync_pull_network)
+                "not_uploaded" -> toastOnUi(R.string.txt_sync_pull_not_uploaded)
+                "same" -> toastOnUi(R.string.txt_sync_pull_latest)
+                "error" -> toastOnUi(R.string.txt_sync_pull_error)
+                "remote" -> confirmApplyRemoteTxtProgress(book, preview)
+            }
+        }
+    }
+
+    private fun confirmApplyRemoteTxtProgress(book: Book, preview: ReadBook.TxtPullPreview) {
+        val remote = preview.remote ?: return
+        alert(R.string.txt_sync_pull_from_pc) {
+            setMessage(
+                getString(
+                    R.string.txt_sync_pull_confirm_message,
+                    remote.offset,
+                    preview.localOffset
+                )
+            )
+            okButton {
+                ReadBook.applyRemoteTxtProgressForBook(book, remote) { ok ->
+                    if (isFinishing || isDestroyed) return@applyRemoteTxtProgressForBook
+                    toastOnUi(if (ok) R.string.txt_sync_pull_done else R.string.txt_sync_pull_error)
+                }
+            }
+            cancelButton()
+        }
     }
 
     override fun observeLiveBus() {

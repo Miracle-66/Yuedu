@@ -1400,4 +1400,18 @@
     <string name="txt_sync_auto_summary">Automatically find the PC sync service on fixed port 8787</string>
     <string name="txt_sync_auto_connected">Connected to PC sync service: %1$s</string>
     <string name="txt_sync_auto_failed">PC sync service not found; make sure the PC sync switch is on</string>
+    <string name="txt_sync_enabled">TXT progress sync</string>
+    <string name="txt_sync_enabled_summary">Master switch. When off, the app makes no TXT progress network requests. Saved server settings, device ID and local offsets are kept.</string>
+    <string name="txt_sync_disabled">TXT progress sync is turned off</string>
+    <string name="txt_sync_discover">Discover the PC progress service</string>
+    <string name="txt_sync_discover_summary">Only finds a PC service on the same network; adopting it still needs your confirmation</string>
+    <string name="txt_sync_discover_none">No PC progress service found on this network</string>
+    <string name="txt_sync_adopt_title">Use the discovered progress service?</string>
+    <string name="txt_sync_adopt_message">Address: %1$s\nToken: %2$s\nAdopting replaces the current server address. Your device ID and local progress are not changed.</string>
+    <string name="txt_sync_adopt_token_source">built-in LAN token</string>
+    <string name="txt_sync_adopt_confirm">Use this service</string>
+    <string name="txt_sync_adopt_done">Using PC progress service: %1$s</string>
+    <string name="txt_sync_pull_from_pc">Pull this book\'s progress from the PC</string>
+    <string name="txt_sync_pull_not_uploaded">This book has no cloud progress yet</string>
+    <string name="txt_sync_pull_confirm_message">The PC progress will overwrite this book\'s local position.\nPC position: %1$d\nLocal position: %2$d\nPull from the PC?</string>
 </resources>

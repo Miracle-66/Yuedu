@@ -1294,4 +1294,18 @@
     <string name="txt_sync_auto_summary">打开后自动发现电脑端固定端口 8787 的同步服务</string>
     <string name="txt_sync_auto_connected">已连接电脑同步服务：%1$s</string>
     <string name="txt_sync_auto_failed">未发现电脑端同步服务，请确认电脑端已打开同步开关</string>
+    <string name="txt_sync_enabled">TXT 进度同步</string>
+    <string name="txt_sync_enabled_summary">总开关。关闭后不再发起任何 TXT 进度网络请求；已保存的服务地址、设备标识和本地进度都会保留。</string>
+    <string name="txt_sync_disabled">TXT 进度同步已关闭</string>
+    <string name="txt_sync_discover">发现电脑进度服务</string>
+    <string name="txt_sync_discover_summary">只在同一局域网内查找电脑端服务；是否采用仍需你确认</string>
+    <string name="txt_sync_discover_none">当前网络未发现电脑端进度服务</string>
+    <string name="txt_sync_adopt_title">使用该进度服务？</string>
+    <string name="txt_sync_adopt_message">地址：%1$s\n令牌：%2$s\n采用后会替换当前服务地址，不会改动设备标识和本地进度。</string>
+    <string name="txt_sync_adopt_token_source">内置局域网令牌</string>
+    <string name="txt_sync_adopt_confirm">使用该服务</string>
+    <string name="txt_sync_adopt_done">已使用电脑进度服务：%1$s</string>
+    <string name="txt_sync_pull_from_pc">从电脑拉取本书进度</string>
+    <string name="txt_sync_pull_not_uploaded">本书暂无云端进度</string>
+    <string name="txt_sync_pull_confirm_message">将使用电脑进度覆盖本书本地位置。\n电脑位置：%1$d\n本地位置：%2$d\n确定从电脑拉取吗？</string>
 </resources>

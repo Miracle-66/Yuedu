@@ -35,6 +35,10 @@ import {
   ocrTesseractLangList,
 } from "../constants/dropdownList";
 import TokenService from "./storage/tokenService";
+import {
+  setTxtSyncGate,
+  setTxtSyncNamespace,
+} from "./reader/txtProgressSync";
 import { getBuiltinPluginDefinition } from "./plugins/catalog";
 import DOMPurify, { type Config } from "dompurify";
 declare var window: any;
@@ -1688,6 +1692,9 @@ export const clearAllData = async () => {
   if (!isElectron) {
     deviceUuid = ConfigService.getItem("fingerPrint") || "";
   }
+  // A custom library path only lives in localStorage; reading it after the
+  // wipe would silently fall back to the default data folder.
+  const storageLocation = isElectron ? getStorageLocation() : "";
   localStorage.clear();
   sessionStorage.clear();
   if (deviceUuid && !isElectron) {
@@ -1696,13 +1703,12 @@ export const clearAllData = async () => {
   //clear all indexed db data
 
   if (isElectron) {
-    let storageLocation = getStorageLocation();
     const fs = window.electronAPI.fs;
     let databaseList = CommonTool.databaseList;
     for (let i = 0; i < databaseList.length; i++) {
       await window.electronAPI.invoke("close-database", {
         dbName: databaseList[i],
-        storagePath: getStorageLocation(),
+        storagePath: storageLocation,
       });
     }
     if (fs.existsSync(storageLocation)) {
@@ -2968,4 +2974,188 @@ export const removeCollectionToTrash = (collectionKey: string) => {
     });
   }
   collectionUtil.dissolveCollection(collectionKey);
+};
+
+export type LibraryPurpose = "transfer" | "clean" | "sync" | "export";
+
+export interface LibraryCandidate {
+  record: any;
+  path: string;
+}
+
+export interface LibraryRejection {
+  key: string;
+  name: string;
+  reason: string;
+}
+
+export interface LibrarySelection {
+  candidates: LibraryCandidate[];
+  rejected: LibraryRejection[];
+}
+
+const txtPurposes: LibraryPurpose[] = ["transfer", "clean"];
+
+/** The bookshelf boundary shared by transfer, cleanup, sync and export.
+ *  Only records reachable from the active library are offered, and every
+ *  skipped record carries a reason so the caller can preview the scope. */
+export const listActiveBooks = async (
+  purpose: LibraryPurpose,
+  records?: any[]
+): Promise<LibrarySelection> => {
+  const collectionUtil = new CollectionUtil(ConfigService);
+  const deletedKeys: string[] = ConfigService.getAllListConfig("deletedBooks");
+  const source =
+    records && records.length
+      ? records
+      : ((await DatabaseService.getAllRecords("books")) as any[]) || [];
+  const candidates: LibraryCandidate[] = [];
+  const rejected: LibraryRejection[] = [];
+  for (const record of source) {
+    const key = String(record?.key ?? "");
+    const name = String(record?.name ?? key);
+    if (!key) {
+      continue;
+    }
+    if (collectionUtil.isCollection(key)) {
+      rejected.push({ key, name, reason: "collection" });
+      continue;
+    }
+    if (deletedKeys.includes(key)) {
+      rejected.push({ key, name, reason: "trash" });
+      continue;
+    }
+    if (!record.format) {
+      rejected.push({ key, name, reason: "no_metadata" });
+      continue;
+    }
+    const isTxt =
+      String(record.format).toUpperCase() === "TXT" ||
+      /\.txt$/i.test(String(record.path || ""));
+    if (txtPurposes.includes(purpose) && !isTxt) {
+      rejected.push({ key, name, reason: "not_txt" });
+      continue;
+    }
+    let path = BookUtil.getBookPath(record) || "";
+    if (!path && purpose === "transfer" && record.path) {
+      path = String(record.path);
+    }
+    if (!path) {
+      rejected.push({ key, name, reason: "no_file" });
+      continue;
+    }
+    if (isElectron && window.electronAPI?.fs) {
+      try {
+        if (!window.electronAPI.fs.existsSync(path)) {
+          rejected.push({ key, name, reason: "file_missing" });
+          continue;
+        }
+      } catch {
+        rejected.push({ key, name, reason: "file_unreadable" });
+        continue;
+      }
+    }
+    candidates.push({ record, path });
+  }
+  return { candidates, rejected };
+};
+
+export const isTxtSyncEnabled = () =>
+  ConfigService.getReaderConfig("txtSyncEnabled") !== "no";
+
+/** Single place that decides whether a book may reach the progress service:
+ *  the master switch, the recycle bin and the currently opened library. The
+ *  switch and the recycle bin are read at decision time so a change takes
+ *  effect on the next request instead of the next reload. */
+export const applyTxtSyncPolicy = (): boolean => {
+  setTxtSyncNamespace(getStorageLocation() || "");
+  setTxtSyncGate((key: string) => {
+    if (!isTxtSyncEnabled()) {
+      return false;
+    }
+    const deleted: string[] = ConfigService.getAllListConfig("deletedBooks");
+    return !deleted.includes(key);
+  });
+  return isTxtSyncEnabled();
+};
+
+export type DeleteAction =
+  | "remove_from_shelf"
+  | "move_to_trash"
+  | "permanent"
+  | "clear_trash";
+
+export interface DeletePlan {
+  action: DeleteAction;
+  bookKeys: string[];
+  collectionKeys: string[];
+  deleteOriginalFiles: boolean;
+}
+
+export interface DeletePlanInput {
+  mode: string;
+  isSelectBook: boolean;
+  selectedBooks: string[];
+  currentBookKey: string;
+  isDeleteShelfBook: boolean;
+  isDisableTrashBin: boolean;
+  isDeleteAllBooksInTrash: boolean;
+  confirmDeleteOriginal: boolean;
+  confirmClearTrash: boolean;
+}
+
+/** One plan drives both the confirmation copy and the executor, so the dialog
+ *  can never promise "shelf only" while the executor purges the whole trash. */
+export const buildDeletePlan = (input: DeletePlanInput): DeletePlan => {
+  const collectionUtil = new CollectionUtil(ConfigService);
+  const targetKeys = (
+    input.isSelectBook && input.selectedBooks.length
+      ? input.selectedBooks
+      : [input.currentBookKey]
+  ).filter(Boolean);
+  const collectionKeys = targetKeys.filter((key) =>
+    collectionUtil.isCollection(key)
+  );
+  const bookKeys = targetKeys.filter(
+    (key) => !collectionUtil.isCollection(key)
+  );
+  // Leaving a shelf is never escalated by the trash preferences.
+  if (input.mode === "shelf" && !input.isDeleteShelfBook) {
+    return {
+      action: "remove_from_shelf",
+      bookKeys,
+      collectionKeys,
+      deleteOriginalFiles: false,
+    };
+  }
+  if (input.isDeleteAllBooksInTrash) {
+    return {
+      action: input.confirmClearTrash ? "clear_trash" : "move_to_trash",
+      bookKeys,
+      collectionKeys,
+      deleteOriginalFiles: input.confirmClearTrash && input.confirmDeleteOriginal,
+    };
+  }
+  if (input.mode === "trash") {
+    return {
+      action: "permanent",
+      bookKeys,
+      collectionKeys,
+      deleteOriginalFiles: input.confirmDeleteOriginal,
+    };
+  }
+  if (input.isDisableTrashBin) {
+    return {
+      action: "permanent",
+      bookKeys,
+      collectionKeys,
+      deleteOriginalFiles: input.confirmDeleteOriginal,
+    };
+  }
+  return {
+    action: "move_to_trash",
+    bookKeys,
+    collectionKeys,
+    deleteOriginalFiles: false,
+  };
 };

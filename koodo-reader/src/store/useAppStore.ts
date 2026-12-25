@@ -101,7 +101,7 @@ const initialBook = {
   isOpenEditDialog: false,
   isDetailDialog: false,
   isOpenDeleteDialog: false,
-  isDeleteAllBooksInTrash: true,
+  isDeleteAllBooksInTrash: false,
   isOpenDissolveDialog: false,
   isOpenAddDialog: false,
   isOpenActionDialog: false,
@@ -849,7 +849,7 @@ export const useAppStore = create<AppState>()((set, get) => {
     handleEditDialog: (mode: boolean) => setBook({ isOpenEditDialog: mode }),
     handleDeleteDialog: (
       mode: boolean,
-      isDeleteAllBooksInTrash: boolean = true
+      isDeleteAllBooksInTrash: boolean = false
     ) => setBook({ isOpenDeleteDialog: mode, isDeleteAllBooksInTrash }),
     handleDissolveDialog: (mode: boolean) =>
       setBook({ isOpenDissolveDialog: mode }),

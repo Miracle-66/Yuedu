@@ -150,6 +150,7 @@ object PreferKey {
     const val ttsTimer = "ttsTimer"
     const val noAnimScrollPage = "noAnimScrollPage"
     const val webDavDeviceName = "webDavDeviceName"
+    const val txtSyncEnabled = "txtSyncEnabled"
     const val txtSyncBaseUrl = "txtSyncBaseUrl"
     const val txtSyncToken = "txtSyncToken"
     const val txtSyncDeviceId = "txtSyncDeviceId"

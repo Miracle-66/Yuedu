@@ -24,6 +24,7 @@ const INVOKE_CHANNELS = new Set([
   "cloud-close",
   "clear-tts",
   "clear-temp-cache",
+  "clear-data-targets",
   "get-cache-size",
   "select-path",
   "select-file",

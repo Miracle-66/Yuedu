@@ -33,7 +33,6 @@ export interface SettingInfoState {
   isAIAnalyzeTitle: boolean;
   isPrecacheBook: boolean;
   isUseBuiltIn: boolean;
-  isDeleteOriginal: boolean;
 
   isHideShelfBook: boolean;
   isPreventAdd: boolean;
@@ -72,8 +71,6 @@ const GeneralSetting = () => {
       ConfigService.getReaderConfig("isDisableUpdate") === "yes",
     isPrecacheBook: ConfigService.getReaderConfig("isPrecacheBook") === "yes",
     isUseBuiltIn: ConfigService.getReaderConfig("isUseBuiltIn") === "yes",
-    isDeleteOriginal:
-      ConfigService.getReaderConfig("isDeleteOriginal") === "yes",
     startupShelf: ConfigService.getReaderConfig("startupShelf") || "",
   });
   const [searchEngine, setSearchEngine] = useState(

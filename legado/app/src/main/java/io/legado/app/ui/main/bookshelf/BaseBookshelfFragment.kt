@@ -289,9 +289,11 @@ abstract class BaseBookshelfFragment(layoutId: Int) : VMBaseFragment<BookshelfVi
     }
 
     fun syncTxtProgressOnRefresh() {
-        ReadBook.syncAllTxtBooksAsync("sync") { report ->
+        ReadBook.syncAllTxtBooksAsync("check") { report ->
             if (!isAdded) return@syncAllTxtBooksAsync
-            if (report.error == "not_configured") return@syncAllTxtBooksAsync
+            if (report.error == "not_configured" || report.error == "disabled") {
+                return@syncAllTxtBooksAsync
+            }
             if (report.applied > 0 || report.uploaded > 0 || report.conflicts > 0 ||
                 report.failed > 0 || report.authFailed
             ) {

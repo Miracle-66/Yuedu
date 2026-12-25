@@ -91,7 +91,7 @@ class OtherConfigFragment : PreferenceFragment(),
             AppConfig.txtSyncDeviceId.orEmpty().ifBlank { "android" }
         )
         if (AppConfig.txtSyncAuto && AppConfig.txtSyncBaseUrl.orEmpty().isBlank()) {
-            connectAutoTxtSync()
+            discoverTxtSync()
         }
         onlyUpdateReadPref = findPreference<Preference>(PreferKey.onlyUpdateRead)?.also {
             it.isVisible = AppConfig.autoRefreshBook
@@ -105,17 +105,43 @@ class OtherConfigFragment : PreferenceFragment(),
             "******"
         }
 
-    private fun connectAutoTxtSync() {
-        ReadBook.setupAutoTxtSyncAsync { ok, url ->
-            if (ok) {
-                upPreferenceSummary(PreferKey.txtSyncBaseUrl, url ?: AppConfig.txtSyncBaseUrl)
-                upPreferenceSummary(PreferKey.txtSyncToken, maskedTxtSyncToken())
-                appCtx.toastOnUi(
-                    getString(R.string.txt_sync_auto_connected, url ?: AppConfig.txtSyncBaseUrl)
-                )
+    private fun discoverTxtSync() {
+        if (!AppConfig.txtSyncEnabled) {
+            appCtx.toastOnUi(R.string.txt_sync_disabled)
+            return
+        }
+        ReadBook.discoverTxtSyncAsync { url ->
+            if (!isAdded) return@discoverTxtSyncAsync
+            if (url == null) {
+                appCtx.toastOnUi(R.string.txt_sync_discover_none)
             } else {
-                appCtx.toastOnUi(R.string.txt_sync_auto_failed)
+                confirmAdoptTxtService(url)
             }
+        }
+    }
+
+    private fun confirmAdoptTxtService(url: String) {
+        alert(R.string.txt_sync_adopt_title) {
+            setMessage(
+                getString(
+                    R.string.txt_sync_adopt_message,
+                    url,
+                    getString(R.string.txt_sync_adopt_token_source)
+                )
+            )
+            positiveButton(R.string.txt_sync_adopt_confirm) {
+                ReadBook.adoptTxtSyncService(url) { ok ->
+                    if (!isAdded) return@adoptTxtSyncService
+                    if (ok) {
+                        upPreferenceSummary(PreferKey.txtSyncBaseUrl, url)
+                        upPreferenceSummary(PreferKey.txtSyncToken, maskedTxtSyncToken())
+                        appCtx.toastOnUi(getString(R.string.txt_sync_adopt_done, url))
+                    } else {
+                        appCtx.toastOnUi(R.string.txt_sync_disabled)
+                    }
+                }
+            }
+            negativeButton(R.string.cancel)
         }
     }
 
@@ -223,29 +249,6 @@ class OtherConfigFragment : PreferenceFragment(),
                 AppConfig.txtSyncDeviceId.orEmpty(),
                 keepOnBlank = false
             )
-            PreferKey.txtSyncPull -> ReadBook.pullTxtProgressAsync(
-                onConflict = { target, conflict ->
-                    val pending = conflict.pendingRemote
-                    if (pending != null) {
-                        alert(R.string.txt_sync_conflict_title) {
-                            setMessage(
-                                getString(
-                                    R.string.txt_sync_conflict_message,
-                                    conflict.localOffset,
-                                    pending.record.offset
-                                )
-                            )
-                            positiveButton(R.string.txt_sync_use_remote) {
-                                ReadBook.resolveTxtConflictAsync("remote", target)
-                            }
-                            negativeButton(R.string.txt_sync_keep_local) {
-                                ReadBook.resolveTxtConflictAsync("local", target)
-                            }
-                            neutralButton(android.R.string.cancel)
-                        }
-                    }
-                }
-            )
         }
         return super.onPreferenceTreeClick(preference)
     }
@@ -331,9 +334,7 @@ class OtherConfigFragment : PreferenceFragment(),
 
             PreferKey.txtSyncAuto -> {
                 if (AppConfig.txtSyncAuto) {
-                    connectAutoTxtSync()
-                } else {
-                    appCtx.toastOnUi(R.string.txt_sync_auto_summary)
+                    discoverTxtSync()
                 }
             }
         }

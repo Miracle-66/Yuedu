@@ -1,9 +1,16 @@
 import { useTranslation } from "react-i18next";
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { useLocation } from "react-router-dom";
+import { isElectron } from "react-device-detect";
 import BookModel from "../../models/Book";
 import "./selectBook.css";
 import { Trans } from "react-i18next";
 import toast from "react-hot-toast";
+import {
+  getLanTransferStatus,
+  startLanTransferWithBooks,
+  stopLanTransfer,
+} from "../../utils/reader/lanTransfer";
 import {
   exportBookPackage,
   exportBooks,
@@ -29,6 +36,8 @@ export interface BookListState {
 
 const collectionUtil = new CollectionUtil(ConfigService);
 
+const shelfRoutes = ["/manager/home", "/manager/shelf", "/manager/favorite"];
+
 const SelectBook = () => {
   const books = useAppStore((s) => s.manager.books);
   const selectedBooks = useAppStore((s) => s.manager.selectedBooks);
@@ -48,10 +57,41 @@ const SelectBook = () => {
     (s) => s.handleCollectionDialogBooks
   );
   const { t } = useTranslation();
+  const location = useLocation();
   const [state, setState] = useState<BookListState>({
     isShowExport: false,
     exportSubmenu: "",
   });
+  const [isLanRunning, setIsLanRunning] = useState(false);
+  const isShelfRoute = shelfRoutes.includes(location.pathname);
+
+  useEffect(() => {
+    if (!isElectron) return;
+    getLanTransferStatus().then((info) => setIsLanRunning(!!info));
+  }, []);
+
+  const handleLanTransfer = async () => {
+    if (isLanRunning) {
+      const stopped = await stopLanTransfer();
+      setIsLanRunning(false);
+      if (stopped) {
+        toast.success(t("LAN transfer stopped"));
+      } else {
+        toast.error(t("LAN transfer failed"));
+      }
+      return;
+    }
+    toast.loading(t("Starting LAN transfer") + "...", { id: "lan-transfer" });
+    const result = await startLanTransferWithBooks(selectedBooks, t);
+    if (result.started) {
+      setIsLanRunning(true);
+      toast.success(result.message, { id: "lan-transfer", duration: 15000 });
+    } else if (result.message) {
+      toast.error(result.message, { id: "lan-transfer" });
+    } else {
+      toast.dismiss("lan-transfer");
+    }
+  };
 
   const handleFilterShelfBook = (items: BookModel[]) => {
     if (shelfTitle) {
@@ -189,6 +229,15 @@ const SelectBook = () => {
           >
             <Trans>Delete</Trans>
           </span>
+          {isElectron && isShelfRoute && (
+            <span className="book-manage-title" onClick={handleLanTransfer}>
+              {isLanRunning ? (
+                <Trans>Stop sharing</Trans>
+              ) : (
+                <Trans>Send to phone</Trans>
+              )}
+            </span>
+          )}
           {!hasCollectionSelected && (
           <div className="select-more-actions-container">
             <span

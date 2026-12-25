@@ -60,7 +60,10 @@ object BackupConfig {
         PreferKey.bitmapCacheSize,
         PreferKey.webServiceWakeLock,
         PreferKey.readAloudWakeLock,
-        PreferKey.audioPlayWakeLock
+        PreferKey.audioPlayWakeLock,
+        PreferKey.txtSyncBaseUrl,
+        PreferKey.txtSyncToken,
+        PreferKey.txtSyncDeviceId
     )
 
     //阅读配置

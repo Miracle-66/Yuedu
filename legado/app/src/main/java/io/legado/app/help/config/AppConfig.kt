@@ -400,7 +400,8 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
         }
 
     var exportToWebDav: Boolean
-        get() = appCtx.getPrefBoolean(PreferKey.exportToWebDav)
+        // 个人版停用"导出正文到 WebDAV"：固定返回 false，旧偏好/恢复备份也不能绕过。
+        get() = false
         set(value) {
             appCtx.putPrefBoolean(PreferKey.exportToWebDav, value)
         }
@@ -819,6 +820,12 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
         get() = appCtx.getPrefBoolean(PreferKey.welcomeShowIconDark, true)
         set(value) {
             appCtx.putPrefBoolean(PreferKey.welcomeShowIconDark, value)
+        }
+
+    var txtSyncEnabled
+        get() = appCtx.getPrefBoolean(PreferKey.txtSyncEnabled, true)
+        set(value) {
+            appCtx.putPrefBoolean(PreferKey.txtSyncEnabled, value)
         }
 
     var txtSyncBaseUrl

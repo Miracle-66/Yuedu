@@ -120,8 +120,6 @@ object ReadBook : CoroutineScope by MainScope() {
     private val txtSyncRetryJobs = ConcurrentHashMap<String, Job>()
     private val txtSyncScope = CoroutineScope(SupervisorJob() + IO)
     private val txtStateLock = Any()
-    @Volatile
-    private var txtAutoDiscoveryAt = 0L
 
     fun resetData(book: Book) {
         releaseAndCancel()
@@ -366,6 +364,7 @@ object ReadBook : CoroutineScope by MainScope() {
     ) {
         if (!AppConfig.syncBookProgress) return
         val book = book ?: return
+        if (book.isLocalTxt) return
         Coroutine.async {
             AppWebDav.getBookProgress(book)
         }.onError {
@@ -1110,14 +1109,13 @@ object ReadBook : CoroutineScope by MainScope() {
         }
     }
 
-    private fun requestAutoTxtSyncDiscovery() {
-        val now = System.currentTimeMillis()
-        if (now - txtAutoDiscoveryAt < 60000) return
-        txtAutoDiscoveryAt = now
-        setupAutoTxtSyncAsync()
-    }
-
-    fun setupAutoTxtSyncAsync(onDone: ((Boolean, String?) -> Unit)? = null) {
+    fun discoverTxtSyncAsync(onResult: ((String?) -> Unit)? = null) {
+        if (!AppConfig.txtSyncEnabled) {
+            onResult?.let {
+                txtSyncScope.launch(Main) { it(null) }
+            }
+            return
+        }
         txtSyncScope.launch {
             val configured = AppConfig.txtSyncBaseUrl.orEmpty().trim()
             val preferred = if (configured.startsWith("http://") || configured.startsWith("https://")) {
@@ -1126,34 +1124,40 @@ object ReadBook : CoroutineScope by MainScope() {
                 emptyList()
             }
             val discovered = TxtSyncDiscovery.discover(preferred)
-            if (discovered != null) {
-                synchronized(txtStateLock) {
-                    AppConfig.txtSyncBaseUrl = discovered
-                    AppConfig.txtSyncToken = TxtSyncDiscovery.TOKEN
+            withContext(Main) { onResult?.invoke(discovered) }
+        }
+    }
+
+    fun adoptTxtSyncService(url: String, onDone: ((Boolean) -> Unit)? = null) {
+        if (!AppConfig.txtSyncEnabled) {
+            onDone?.let { txtSyncScope.launch(Main) { it(false) } }
+            return
+        }
+        txtSyncScope.launch {
+            synchronized(txtStateLock) {
+                AppConfig.txtSyncBaseUrl = url
+                AppConfig.txtSyncToken = TxtSyncDiscovery.TOKEN
+                if (AppConfig.txtSyncDeviceId.orEmpty().isBlank()) {
                     AppConfig.txtSyncDeviceId = "android"
                 }
-                withContext(Main) { onDone?.invoke(true, discovered) }
-                val report = syncAllTxtBooksInternal("sync")
-                if (report.appliedUrls.isNotEmpty()) {
-                    val memUrl = this@ReadBook.book?.bookUrl
-                    if (memUrl != null && memUrl in report.appliedUrls) {
-                        appDb.bookDao.getBook(memUrl)?.let { prepareTxtRestore(it) }
-                    }
-                }
-            } else {
-                withContext(Main) { onDone?.invoke(false, null) }
             }
+            val report = syncAllTxtBooksInternal("sync")
+            if (report.appliedUrls.isNotEmpty()) {
+                val memUrl = this@ReadBook.book?.bookUrl
+                if (memUrl != null && memUrl in report.appliedUrls) {
+                    appDb.bookDao.getBook(memUrl)?.let { prepareTxtRestore(it) }
+                }
+            }
+            withContext(Main) { onDone?.invoke(true) }
         }
     }
 
     private fun triggerTxtSync(book: Book) {
         if (!book.isLocalTxt) return
+        if (!AppConfig.txtSyncEnabled) return
         val baseUrl = AppConfig.txtSyncBaseUrl.orEmpty()
         val token = AppConfig.txtSyncToken.orEmpty()
         if (baseUrl.isBlank() || token.isBlank()) {
-            if (AppConfig.txtSyncAuto) {
-                requestAutoTxtSyncDiscovery()
-            }
             return
         }
         val now = System.currentTimeMillis()
@@ -1222,6 +1226,7 @@ object ReadBook : CoroutineScope by MainScope() {
     fun syncTxtProgress(book: Book? = this.book): TxtSyncState? {
         val target = book ?: return null
         if (!target.isLocalTxt) return null
+        if (!AppConfig.txtSyncEnabled) return null
         val baseUrl = AppConfig.txtSyncBaseUrl.orEmpty().trim()
         val token = AppConfig.txtSyncToken.orEmpty().trim()
         if (baseUrl.isEmpty() || token.isEmpty()) return null
@@ -1258,6 +1263,7 @@ object ReadBook : CoroutineScope by MainScope() {
     fun pullTxtProgress(book: Book? = this.book): TxtPullResult {
         val target = book ?: return TxtPullResult(false, "error", "no_book")
         if (!target.isLocalTxt) return TxtPullResult(false, "error", "not_txt")
+        if (!AppConfig.txtSyncEnabled) return TxtPullResult(false, "error", "disabled")
         val baseUrl = AppConfig.txtSyncBaseUrl.orEmpty().trim()
         val token = AppConfig.txtSyncToken.orEmpty().trim()
         if (baseUrl.isEmpty() || token.isEmpty()) {
@@ -1378,6 +1384,67 @@ object ReadBook : CoroutineScope by MainScope() {
         }
     }
 
+    data class TxtPullPreview(
+        val kind: String,
+        val localOffset: Int,
+        val remoteOffset: Int?,
+        val remote: TxtSyncRecord? = null,
+        val error: String? = null
+    )
+
+    fun checkTxtProgressForBook(book: Book, onResult: (TxtPullPreview) -> Unit) {
+        txtSyncScope.launch {
+            val preview = checkTxtProgressForBookSync(book)
+            withContext(Main) { onResult(preview) }
+        }
+    }
+
+    private fun checkTxtProgressForBookSync(book: Book): TxtPullPreview {
+        if (!AppConfig.txtSyncEnabled) return TxtPullPreview("disabled", 0, null)
+        if (!book.isLocalTxt) return TxtPullPreview("not_txt", 0, null)
+        val config = buildTxtSyncConfig()
+            ?: return TxtPullPreview("not_configured", 0, null)
+        val state = synchronized(txtStateLock) {
+            TxtProgressSync.stateFromJson(
+                appDb.bookDao.getBook(book.bookUrl)?.config?.txtSyncState
+            )
+        } ?: return TxtPullPreview("no_state", 0, null)
+        val cloud = TxtProgressSync.check(config, state)
+        return when (cloud.status) {
+            "not_uploaded" -> TxtPullPreview("not_uploaded", state.localOffset, null)
+            "remote" -> {
+                val remote = cloud.record
+                if (remote == null) {
+                    TxtPullPreview("error", state.localOffset, null, null, "protocol")
+                } else {
+                    val kind =
+                        if (state.localOffset == remote.offset) "same" else "remote"
+                    TxtPullPreview(kind, state.localOffset, remote.offset, remote)
+                }
+            }
+            "auth_error" -> TxtPullPreview("auth_error", state.localOffset, null, null, "auth")
+            "retry" -> TxtPullPreview("retry", state.localOffset, null, null, "network")
+            else -> TxtPullPreview("error", state.localOffset, null, null, cloud.status)
+        }
+    }
+
+    fun applyRemoteTxtProgressForBook(book: Book, remote: TxtSyncRecord, onDone: ((Boolean) -> Unit)? = null) {
+        txtSyncScope.launch {
+            var ok = false
+            try {
+                if (AppConfig.txtSyncEnabled && book.isLocalTxt) {
+                    ok = applyRemoteProgress(book.bookUrl, remote) != null
+                    if (ok && this@ReadBook.book?.bookUrl == book.bookUrl) {
+                        appDb.bookDao.getBook(book.bookUrl)?.let { prepareTxtRestore(it) }
+                    }
+                }
+            } catch (e: Exception) {
+                AppLog.put("应用本书 TXT 进度失败", e)
+            }
+            withContext(Main) { onDone?.invoke(ok) }
+        }
+    }
+
     data class TxtSyncDiff(
         val bookUrl: String,
         val bookName: String,
@@ -1430,6 +1497,9 @@ object ReadBook : CoroutineScope by MainScope() {
     }
 
     private fun syncAllTxtBooksInternal(mode: String): TxtSyncReport {
+        if (!AppConfig.txtSyncEnabled) {
+            return TxtSyncReport(0, 0, 0, 0, 0, 0, false, "disabled", emptyList())
+        }
         val config = buildTxtSyncConfig()
             ?: return TxtSyncReport(0, 0, 0, 0, 0, 0, false, "not_configured", emptyList())
         val books = appDb.bookDao.getAllLocalTxt()

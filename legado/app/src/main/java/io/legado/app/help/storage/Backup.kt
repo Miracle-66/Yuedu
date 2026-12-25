@@ -7,6 +7,7 @@ import androidx.documentfile.provider.DocumentFile
 import io.legado.app.constant.AppLog
 import io.legado.app.constant.PreferKey
 import io.legado.app.data.appDb
+import io.legado.app.data.entities.Book
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.AppWebDav
 import io.legado.app.help.DirectLinkUpload
@@ -137,7 +138,7 @@ object Backup {
         LocalConfig.lastBackup = System.currentTimeMillis()
         val aes = BackupAES()
         FileUtils.delete(backupPath)
-        writeListToJson(appDb.bookDao.all, "bookshelf.json", backupPath)
+        writeListToJson(stripTxtSyncState(appDb.bookDao.all), "bookshelf.json", backupPath)
         writeListToJson(appDb.bookmarkDao.all, "bookmark.json", backupPath)
         writeListToJson(appDb.bookGroupDao.all, "bookGroup.json", backupPath)
         writeListToJson(appDb.bookSourceDao.all, "bookSource.json", backupPath)
@@ -262,6 +263,15 @@ object Backup {
             }
         }.let {
             AppWebDav.upBgs(it.toTypedArray())
+        }
+    }
+
+    private fun stripTxtSyncState(books: List<Book>): List<Book> = books.map { book ->
+        val config = book.readConfig
+        if (config?.txtSyncState == null) {
+            book
+        } else {
+            book.copy(readConfig = config.copy(txtSyncState = null))
         }
     }
 

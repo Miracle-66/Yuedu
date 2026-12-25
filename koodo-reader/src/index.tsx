@@ -12,11 +12,17 @@ import {
   applyCustomSystemCSS,
   applyAppBackgroundImage,
 } from "./utils/reader/launchUtil";
-import { initExternalLinkGuard, migrateConfig } from "./utils/common";
+import {
+  initExternalLinkGuard,
+  migrateConfig,
+  applyTxtSyncPolicy,
+  isTxtSyncEnabled,
+} from "./utils/common";
 import { ConfigService } from "./assets/lib/kookit-extra-browser.min";
 import { isElectron } from "react-device-detect";
 import {
-  configureTxtSync,
+  adoptLocalTxtSyncService,
+  getTxtSyncConfig,
   seedTxtSyncWithCurrentService,
   startTxtProgressSync,
 } from "./utils/reader/txtProgressSync";
@@ -26,26 +32,31 @@ migrateConfig();
 initExternalLinkGuard();
 applyCustomSystemCSS();
 applyAppBackgroundImage();
-if (
-  isElectron &&
-  typeof window !== "undefined" &&
-  (window as any).electronAPI &&
-  ConfigService.getReaderConfig("localTxtSync") === "yes"
-) {
-  (window as any).electronAPI
-    .invoke("txt-sync-service-start")
-    .then((info: any) => {
-      if (info) {
-        configureTxtSync({
-          baseUrl: info.localUrl || `http://127.0.0.1:${info.port}`,
-          token: info.token,
-          deviceId: "windows",
-        });
-        void seedTxtSyncWithCurrentService();
-        startTxtProgressSync();
-      }
-    })
-    .catch(() => undefined);
+if (isElectron && typeof window !== "undefined" && (window as any).electronAPI) {
+  const electronAPI = (window as any).electronAPI;
+  // Opening the app only wires the client to whatever service the user chose;
+  // a running local server never overrides a manual public configuration.
+  applyTxtSyncPolicy();
+  const resumeClient = () => {
+    if (!isTxtSyncEnabled() || !getTxtSyncConfig()) {
+      return;
+    }
+    void seedTxtSyncWithCurrentService();
+    startTxtProgressSync();
+  };
+  if (ConfigService.getReaderConfig("localTxtSync") === "yes") {
+    electronAPI
+      .invoke("txt-sync-service-start")
+      .then((info: any) => {
+        if (info) {
+          adoptLocalTxtSyncService(info);
+        }
+        resumeClient();
+      })
+      .catch(() => undefined);
+  } else {
+    resumeClient();
+  }
 }
 const container = document.getElementById("root")!;
 createRoot(container).render(<Router />);

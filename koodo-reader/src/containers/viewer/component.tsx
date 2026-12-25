@@ -653,8 +653,6 @@ const Viewer = (props: ViewerProps) => {
             "0.6"
         ),
         pageGap: ConfigService.getReaderConfig("pageGap"),
-        isEnableKoReaderSync:
-          ConfigService.getReaderConfig("isEnableKoReaderSync") === "yes",
         password: getPdfPassword(propsRef.current.currentBook),
         pdfCrop,
         scale: parseFloat(propsRef.current.scale),
@@ -863,7 +861,8 @@ const Viewer = (props: ViewerProps) => {
     if (chapterDocs.length > 0) {
       const useKoReaderXpath =
         ConfigService.getReaderConfig("isEnableKoReaderSync") === "yes" &&
-        !!bookLocation.xpath;
+        !!bookLocation.xpath &&
+        propsRef.current.currentBook.format?.toLowerCase() !== "txt";
       let restored = false;
       if (
         !useKoReaderXpath &&

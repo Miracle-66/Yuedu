@@ -16,6 +16,37 @@ import ChapterSetting from "../../../containers/settings/chapterSetting";
 import TextSetting from "../../../containers/settings/textSetting";
 import MoreSetting from "../../../containers/settings/moreSetting";
 import ShortcutSetting from "../../../containers/settings/shortcutSetting";
+
+interface SettingPage {
+  mode: string;
+  label: string;
+  icon: string;
+  fontSize: string;
+  group: number;
+  component: React.ReactNode;
+  /** Hidden pages are reachable from in-reader prompts but have no sidebar row. */
+  visible?: boolean;
+}
+
+// One table drives the sidebar rows, the header title and the body, so a page
+// can no longer show another page's content.
+const SETTING_PAGES: SettingPage[] = [
+  { mode: "general", label: "General", icon: "icon-setting", fontSize: "", group: 1, component: <GeneralSetting /> },
+  { mode: "data", label: "Data", icon: "icon-archive", fontSize: "15px", group: 1, component: <DataSetting /> },
+  { mode: "reading", label: "Reading", icon: "icon-bookshelf-line", fontSize: "", group: 1, component: <ReadingSetting /> },
+  { mode: "shortcut", label: "Shortcuts", icon: "icon-keyboard", fontSize: "", group: 1, component: <ShortcutSetting /> },
+  { mode: "appearance", label: "Appearance", icon: "icon-highlight-line", fontSize: "20px", group: 1, component: <AppearanceSetting /> },
+  { mode: "more", label: "More settings", icon: "icon-more", fontSize: "13px", group: 1, component: <MoreSetting /> },
+  { mode: "about", label: "About", icon: "icon-detail", fontSize: "18px", group: 1, component: <AboutSetting /> },
+  { mode: "plugins", label: "Plugins", icon: "icon-internet", fontSize: "", group: 2, component: <PluginSetting /> },
+  { mode: "ai", label: "AI service", icon: "icon-idea-line", fontSize: "18px", group: 2, component: <AISetting /> },
+  { mode: "background", label: "Background", icon: "icon-image", fontSize: "18px", group: 2, component: <BackgroundSetting /> },
+  { mode: "font", label: "Font management", icon: "icon-font", fontSize: "18px", group: 2, component: <FontSetting /> },
+  { mode: "chapter", label: "TXT parser", icon: "icon-convert-text", fontSize: "19px", group: 2, component: <ChapterSetting /> },
+  { mode: "text", label: "Text rules", icon: "icon-edit-line", fontSize: "18px", group: 2, component: <TextSetting /> },
+  { mode: "account", label: "Account", icon: "icon-user", fontSize: "", group: 2, component: <AccountSetting />, visible: false },
+];
+
 const SettingDialog = () => {
   const settingMode = useAppStore((s) => s.manager.settingMode);
   const handleSetting = useAppStore((s) => s.handleSetting);
@@ -39,193 +70,85 @@ const SettingDialog = () => {
     contentRef.current?.scrollTo(0, 0);
   }, [settingMode]);
 
-  const renderSidebarItem = (
-    mode: string,
-    iconClass: string,
-    labelKey: string,
-    fontSize: string
-  ) => {
-    const isActive = settingMode === mode;
+  const page = SETTING_PAGES.find((item) => item.mode === settingMode);
+
+  const renderSidebarItem = (item: SettingPage) => {
+    const isActive = settingMode === item.mode;
     return (
       <div
         className={"setting-dialog-sidebar-item" + (isActive ? " active" : "")}
+        key={item.mode}
         onClick={() => {
-          handleSettingMode(mode);
+          handleSettingMode(item.mode);
         }}
       >
         <span
-          className={"setting-dialog-sidebar-icon " + iconClass}
-          style={fontSize ? { fontSize } : {}}
+          className={"setting-dialog-sidebar-icon " + item.icon}
+          style={item.fontSize ? { fontSize: item.fontSize } : {}}
         ></span>
-        <Trans>{labelKey}</Trans>
+        <Trans>{item.label}</Trans>
       </div>
     );
   };
 
-  const getCurrentPageTitle = () => {
-    switch (settingMode) {
-      case "general":
-        return "General";
-      case "reading":
-        return "Reading";
-      case "shortcut":
-        return "Shortcuts";
-      case "appearance":
-        return "Appearance";
-      case "plugins":
-        return "Plugins";
-      case "sync":
-        return "Sync and backup";
-      case "account":
-        return "Account";
-      case "about":
-        return "About";
-      case "ai":
-        return "AI service";
-      case "background":
-        return "Background";
-      case "font":
-        return "Font management";
-      case "chapter":
-        return "TXT parser";
-      case "text":
-        return "Text rules";
-      case "dict":
-        return "Local dictionary";
-      case "more":
-        return "More settings";
-      default:
-        return "Setting";
-    }
-  };
-
   return (
-      <div className="setting-dialog-container">
-        {/* Left sidebar */}
-        <div className="setting-dialog-sidebar">
-          <div className="setting-dialog-sidebar-title">
-            <Trans>Setting</Trans>
-          </div>
-
-          {/* First group */}
-          <div className="setting-dialog-sidebar-group">
-            {renderSidebarItem("general", "icon-setting", "General", "")}
-            {renderSidebarItem("data", "icon-archive", "Data", "15px")}
-            {renderSidebarItem(
-              "reading",
-              "icon-bookshelf-line",
-              "Reading",
-              ""
-            )}
-            {renderSidebarItem(
-              "shortcut",
-              "icon-keyboard",
-              "Shortcuts",
-              ""
-            )}
-            {renderSidebarItem(
-              "appearance",
-              "icon-highlight-line",
-              "Appearance",
-              "20px"
-            )}
-
-            {renderSidebarItem(
-              "more",
-              "icon-more",
-              "More settings",
-              "13px"
-            )}
-            {renderSidebarItem("about", "icon-detail", "About", "18px")}
-          </div>
-
-          <hr className="setting-dialog-sidebar-divider" />
-
-          {/* Second group */}
-          <div className="setting-dialog-sidebar-group">
-            {renderSidebarItem("plugins", "icon-internet", "Plugins", "")}
-            {renderSidebarItem(
-              "ai",
-              "icon-idea-line",
-              "AI service",
-              "18px"
-            )}
-            {renderSidebarItem(
-              "background",
-              "icon-image",
-              "Background",
-              "18px"
-            )}
-            {renderSidebarItem(
-              "font",
-              "icon-font",
-              "Font management",
-              "18px"
-            )}
-            {renderSidebarItem(
-              "chapter",
-              "icon-convert-text",
-              "TXT parser",
-              "19px"
-            )}
-            {renderSidebarItem(
-              "text",
-              "icon-edit-line",
-              "Text rules",
-              "18px"
-            )}
-          </div>
+    <div className="setting-dialog-container">
+      {/* Left sidebar */}
+      <div className="setting-dialog-sidebar">
+        <div className="setting-dialog-sidebar-title">
+          <Trans>Setting</Trans>
         </div>
 
-        {/* 右侧主内容区 */}
-        <div className="setting-dialog-main">
-          <div className="setting-dialog-main-header">
-            <Trans>{getCurrentPageTitle()}</Trans>
-          </div>
+        <div className="setting-dialog-sidebar-group">
+          {SETTING_PAGES.filter((item) => item.group === 1 && item.visible !== false).map(
+            renderSidebarItem
+          )}
+        </div>
 
-          <div
-            className="setting-close-container"
-            onClick={() => {
-              handleSetting(false);
-              handleSettingMode("general");
-            }}
-          >
-            <span className="icon-close setting-close"></span>
-          </div>
+        <hr className="setting-dialog-sidebar-divider" />
 
-          <div className="setting-dialog-info" ref={contentRef}>
-            {settingMode === "general" ? (
-              <GeneralSetting />
-            ) : settingMode === "reading" ? (
-              <ReadingSetting />
-            ) : settingMode === "shortcut" ? (
-              <ShortcutSetting />
-            ) : settingMode === "appearance" ? (
-              <AppearanceSetting />
-            ) : settingMode === "account" ? (
-              <AccountSetting />
-            ) : settingMode === "data" ? (
-              <DataSetting />
-            ) : settingMode === "about" ? (
-              <AboutSetting />
-            ) : settingMode === "ai" ? (
-              <AISetting />
-            ) : settingMode === "background" ? (
-              <BackgroundSetting />
-            ) : settingMode === "font" ? (
-              <FontSetting />
-            ) : settingMode === "chapter" ? (
-              <ChapterSetting />
-            ) : settingMode === "text" ? (
-              <TextSetting />
-            ) : settingMode === "more" ? (
-              <MoreSetting />
-            ) : (
-              <PluginSetting />
-            )}
-          </div>
+        <div className="setting-dialog-sidebar-group">
+          {SETTING_PAGES.filter((item) => item.group === 2 && item.visible !== false).map(
+            renderSidebarItem
+          )}
         </div>
       </div>
+
+      {/* 右侧主内容区 */}
+      <div className="setting-dialog-main">
+        <div className="setting-dialog-main-header">
+          <Trans>{page ? page.label : "Setting"}</Trans>
+        </div>
+
+        <div
+          className="setting-close-container"
+          onClick={() => {
+            handleSetting(false);
+            handleSettingMode("general");
+          }}
+        >
+          <span className="icon-close setting-close"></span>
+        </div>
+
+        <div className="setting-dialog-info" ref={contentRef}>
+          {page ? (
+            page.component
+          ) : (
+            <div className="setting-page-missing">
+              <div className="setting-dialog-new-title">
+                <Trans>This page is not part of the local build</Trans>
+              </div>
+              <p className="setting-option-subtitle">
+                <Trans>
+                  Reading progress for TXT books is handled under Data. Cloud
+                  library sync and the old backup routes are disabled here.
+                </Trans>
+              </p>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
   );
 };
 

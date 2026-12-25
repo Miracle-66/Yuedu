@@ -167,7 +167,7 @@ const BookList = () => {
           <div
             className="booklist-delete-container"
             onClick={() => {
-              handleDeleteDialog(true);
+              handleDeleteDialog(true, true);
             }}
             style={isCollapsed ? { left: "calc(50% - 60px)" } : {}}
           >
