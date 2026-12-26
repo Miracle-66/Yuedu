@@ -15,11 +15,12 @@ import {
 } from "../../../assets/lib/kookit-extra-browser.min";
 import { isElectron } from "react-device-detect";
 import {
+  applyTxtSyncPolicy,
   buildDeletePlan,
   removeCollectionToTrash,
   type DeletePlan,
 } from "../../../utils/common";
-import { dropTxtSyncState } from "../../../utils/reader/txtProgressSync";
+import { dropTxtSyncState } from "../../../utils/reader/txtProgressSyncClient";
 
 const collectionUtil = new CollectionUtil(ConfigService);
 
@@ -137,47 +138,34 @@ const DeleteDialog = (props: DeleteDialogProps) => {
       collectionUtil.dissolveCollection(key);
       return;
     }
-    let format = "epub";
-    try {
-      const fullBook = await DatabaseService.getRecord(key, "books");
-      if (!fullBook) {
-        return;
-      }
-      format = String(fullBook.format || "epub").toLowerCase();
-      if (removeOriginal && isElectron && fullBook.path) {
-        // Removing the original file is best-effort and never implied by a
-        // stored preference; it only runs when ticked in this dialog.
-        try {
-          const fs = window.electronAPI.fs;
-          if (fs.existsSync(fullBook.path)) {
-            fs.unlinkSync(fullBook.path);
-          }
-        } catch (error) {
-          console.error("delete original file error:", error);
-        }
-      }
-    } catch (error) {
-      console.error("load book before delete error:", error);
-    }
+    const fullBook = await DatabaseService.getRecord(key, 'books');
+    if (!fullBook) throw new Error('书籍记录不存在');
+    const format = String(fullBook.format || 'epub').toLowerCase();
     await DatabaseService.deleteRecord(key, "books");
+    // Drop progress only after the database erase, before lifting trash exclusion.
+    dropTxtSyncState(key);
     ConfigService.deleteListConfig(key, "favoriteBooks");
     ConfigService.deleteListConfig(key, "deletedBooks");
+    applyTxtSyncPolicy();
     ConfigService.deleteFromAllMapConfig(key, "shelfList");
     ConfigService.deleteListConfig(key, "recentBooks");
     ConfigService.deleteObjectConfig(key, "recordLocation");
     ConfigService.deleteObjectConfig(key, "pdfCrop");
     ConfigService.deleteObjectConfig(key, "readingTime");
     collectionUtil.removeBooksFromAllCollections([key]);
-    dropTxtSyncState(key);
     try {
       await BookUtil.deleteBook(key, format);
       await CoverUtil.deleteCover(key);
       await BookUtil.deleteBook("cache-" + key, "zip");
     } catch (error) {
-      console.error("delete book file error:", error);
+      throw error;
     }
     await DatabaseService.deleteRecordsByBookKey(key, "bookmarks");
     await DatabaseService.deleteRecordsByBookKey(key, "notes");
+    if (removeOriginal && isElectron && fullBook.path) {
+      const fs=window.electronAPI.fs;
+      if (fs.existsSync(fullBook.path)) fs.unlinkSync(fullBook.path);
+    }
   };
 
   const finish = async () => {
@@ -200,38 +188,27 @@ const DeleteDialog = (props: DeleteDialogProps) => {
   const handleComfirm = async () => {
     toast.loading(t("Deleting..."), { id: "delete-books" });
     try {
+      if (isDeleteAllBooksInTrash && !confirmClearTrash) throw new Error('请先确认清空回收站');
+      const keys=[...new Set(plan.action==='clear_trash'?trashKeys:[...plan.collectionKeys,...plan.bookKeys])];
+      if (!keys.length) throw new Error('没有选中任何书籍');
       if (plan.action === "remove_from_shelf") {
-        plan.bookKeys.forEach(deleteKeyFromShelf);
-        await handleFetchBooks();
+        keys.forEach(deleteKeyFromShelf);
       } else if (plan.action === "move_to_trash") {
-        plan.bookKeys.forEach(moveToTrash);
-        await handleFetchBooks();
-      } else if (plan.action === "clear_trash") {
-        for (const key of trashKeys) {
-          try {
-            await deleteBook(key, plan.deleteOriginalFiles);
-          } catch (error) {
-            console.error("delete book error:", error);
-          }
-        }
+        keys.forEach(moveToTrash);
+        applyTxtSyncPolicy();
       } else {
-        // Only the ids listed in the plan are purged; books already sitting in
-        // the recycle bin are left for their own confirmation.
-        for (const key of plan.bookKeys) {
-          try {
-            await deleteBook(key, plan.deleteOriginalFiles);
-          } catch (error) {
-            console.error("delete book error:", error);
-          }
-        }
+        if (keys.some(k=>collectionUtil.isCollection(k))) throw new Error('请先解散合集，再逐本确认永久删除');
+        for (const key of keys) await deleteBook(key,plan.deleteOriginalFiles);
       }
+      await finish();
     } catch (error) {
       toast.error(
         t("Delete book error") + ": " + (error instanceof Error ? error.message : String(error)),
         { id: "delete-books" }
       );
+      await handleFetchBooks();
+      return;
     }
-    await finish();
     toast.success(t("Deletion successful"), { id: "delete-books" });
   };
 
@@ -249,6 +226,7 @@ const DeleteDialog = (props: DeleteDialogProps) => {
   };
 
   const renderDescription = () => {
+    if (plan.action==='permanent' && plan.collectionKeys.length) return '请先解散合集，再逐本确认永久删除';
     switch (plan.action) {
       case "remove_from_shelf":
         return "This action only removes the book from this shelf. The book stays in your library and the recycle bin is not affected.";

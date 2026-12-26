@@ -14,7 +14,7 @@ import { handleExitApp } from "../request/common";
 import toast from "react-hot-toast";
 import i18n from "../../i18n";
 import Note from "../../models/Note";
-import { isDeviceLocalConfigKey } from "./deviceLocalConfig";
+import { isDeviceLocalConfigKey, portableConfig } from "./deviceLocalConfig";
 
 class ConfigUtil {
   public static syncData: any = {};
@@ -72,8 +72,8 @@ class ConfigUtil {
       let configList = CommonTool.configList;
       for (let i = 0; i < configList.length; i++) {
         let item = configList[i];
-        if (ConfigService.getItem(item)) {
-          config[item] = ConfigService.getItem(item);
+        if (!isDeviceLocalConfigKey(item) && ConfigService.getItem(item)) {
+          config[item] = portableConfig(item,ConfigService.getItem(item));
         }
       }
     }
@@ -536,7 +536,7 @@ class ConfigUtil {
           continue;
         }
         if (ConfigService.getItem(item)) {
-          config[item] = ConfigService.getItem(item);
+          config[item] = portableConfig(item,ConfigService.getItem(item));
         }
       }
     }
@@ -559,7 +559,7 @@ class ConfigUtil {
       ConfigService.setAllSyncRecord(tempConfig);
     } else {
       for (let key in tempConfig) {
-        ConfigService.setItem(key, tempConfig[key]);
+        if (!isDeviceLocalConfigKey(key)) ConfigService.setItem(key, portableConfig(key,tempConfig[key],ConfigService.getItem(key)));
       }
     }
   }

@@ -34,6 +34,8 @@ import io.legado.core.txt.TxtSyncInput
 import io.legado.core.txt.TxtSyncPendingRemote
 import io.legado.core.txt.TxtSyncRecord
 import io.legado.core.txt.TxtSyncState
+import io.legado.core.txt.TxtSyncTransport
+import io.legado.core.txt.TxtSyncHttpTransport
 import io.legado.app.model.webBook.WebBook
 import io.legado.app.service.BaseReadAloudService
 import io.legado.app.service.CacheBookService
@@ -1135,17 +1137,15 @@ object ReadBook : CoroutineScope by MainScope() {
         }
         txtSyncScope.launch {
             synchronized(txtStateLock) {
+                if (!AppConfig.txtSyncEnabled) {
+                    txtSyncScope.launch(Main) { onDone?.invoke(false) }
+                    return@launch
+                }
+                AppConfig.rotateTxtProfile()
                 AppConfig.txtSyncBaseUrl = url
                 AppConfig.txtSyncToken = TxtSyncDiscovery.TOKEN
                 if (AppConfig.txtSyncDeviceId.orEmpty().isBlank()) {
                     AppConfig.txtSyncDeviceId = "android"
-                }
-            }
-            val report = syncAllTxtBooksInternal("sync")
-            if (report.appliedUrls.isNotEmpty()) {
-                val memUrl = this@ReadBook.book?.bookUrl
-                if (memUrl != null && memUrl in report.appliedUrls) {
-                    appDb.bookDao.getBook(memUrl)?.let { prepareTxtRestore(it) }
                 }
             }
             withContext(Main) { onDone?.invoke(true) }
@@ -1223,6 +1223,27 @@ object ReadBook : CoroutineScope by MainScope() {
         )
     }
 
+    private fun currentProfile(config: TxtSyncConfig, id: String) =
+        AppConfig.txtSyncEnabled && id == AppConfig.txtProfileId && config == buildTxtSyncConfig()
+
+    private fun guardedTransport(config: TxtSyncConfig, id: String, urlKey: String, expected: TxtSyncState) =
+        object : TxtSyncTransport {
+            private fun validate() {
+                check(currentProfile(config, id))
+                val latest = appDb.bookDao.getBook(urlKey) ?: error("Removed TXT")
+                val state = TxtProgressSync.stateFromJson(latest.config.txtSyncState) ?: error("Missing TXT state")
+                check(TxtProgressSync.bindProfile(state, id) == expected)
+            }
+            override fun get(url: String, token: String) = run {
+                validate()
+                TxtSyncHttpTransport.get(url, token)
+            }
+            override fun put(url: String, token: String, body: String) = run {
+                validate()
+                TxtSyncHttpTransport.put(url, token, body)
+            }
+        }
+
     fun syncTxtProgress(book: Book? = this.book): TxtSyncState? {
         val target = book ?: return null
         if (!target.isLocalTxt) return null
@@ -1239,11 +1260,14 @@ object ReadBook : CoroutineScope by MainScope() {
             token = token,
             deviceId = AppConfig.txtSyncDeviceId.orEmpty().ifBlank { "android" }
         )
-        val outcome = TxtProgressSync.sync(config, state)
+        val id = AppConfig.txtProfileId
+        val bound = TxtProgressSync.bindProfile(state, id)
+        val outcome = TxtProgressSync.sync(config, bound, guardedTransport(config, id, target.bookUrl, bound))
         val outcomeState = outcome.state ?: return null
         return synchronized(txtStateLock) {
-            val latest = appDb.bookDao.getBook(target.bookUrl) ?: target
+            val latest = appDb.bookDao.getBook(target.bookUrl) ?: return null
             val latestState = TxtProgressSync.stateFromJson(latest.config.txtSyncState)
+            if (!currentProfile(config, id) || latestState != state) return null
             val merged = mergeSyncOutcome(latestState, outcomeState, state.localSeq)
             latest.config.txtSyncState = TxtProgressSync.stateToJson(merged)
             latest.update()
@@ -1278,13 +1302,16 @@ object ReadBook : CoroutineScope by MainScope() {
             token = token,
             deviceId = AppConfig.txtSyncDeviceId.orEmpty().ifBlank { "android" }
         )
-        val outcome = TxtProgressSync.pull(config, state)
+        val id = AppConfig.txtProfileId
+        val bound = TxtProgressSync.bindProfile(state, id)
+        val outcome = TxtProgressSync.pull(config, bound, guardedTransport(config, id, target.bookUrl, bound))
         val outcomeState = outcome.state ?: return TxtPullResult(false, "error", "protocol")
         var applied = false
         var finalError = outcomeState.lastError
         synchronized(txtStateLock) {
-            val latest = appDb.bookDao.getBook(target.bookUrl) ?: target
+            val latest = appDb.bookDao.getBook(target.bookUrl) ?: return TxtPullResult(false, "error", "removed")
             val latestState = TxtProgressSync.stateFromJson(latest.config.txtSyncState)
+            if (!currentProfile(config, id) || latestState != state) return TxtPullResult(false, "error", "stale")
             val merged = mergeSyncOutcome(latestState, outcomeState, state.localSeq)
             finalError = merged.lastError
             latest.config.txtSyncState = TxtProgressSync.stateToJson(merged)
@@ -1389,7 +1416,10 @@ object ReadBook : CoroutineScope by MainScope() {
         val localOffset: Int,
         val remoteOffset: Int?,
         val remote: TxtSyncRecord? = null,
-        val error: String? = null
+        val error: String? = null,
+        val expected: TxtSyncState? = null,
+        val profile: String? = null,
+        val urlKey: String? = null
     )
 
     fun checkTxtProgressForBook(book: Book, onResult: (TxtPullPreview) -> Unit) {
@@ -1409,7 +1439,9 @@ object ReadBook : CoroutineScope by MainScope() {
                 appDb.bookDao.getBook(book.bookUrl)?.config?.txtSyncState
             )
         } ?: return TxtPullPreview("no_state", 0, null)
+        val id = AppConfig.txtProfileId
         val cloud = TxtProgressSync.check(config, state)
+        if (!currentProfile(config, id)) return TxtPullPreview("error", state.localOffset, null)
         return when (cloud.status) {
             "not_uploaded" -> TxtPullPreview("not_uploaded", state.localOffset, null)
             "remote" -> {
@@ -1419,7 +1451,8 @@ object ReadBook : CoroutineScope by MainScope() {
                 } else {
                     val kind =
                         if (state.localOffset == remote.offset) "same" else "remote"
-                    TxtPullPreview(kind, state.localOffset, remote.offset, remote)
+                    TxtPullPreview(kind, state.localOffset, remote.offset, remote,
+                        expected = state, profile = id, urlKey = book.bookUrl)
                 }
             }
             "auth_error" -> TxtPullPreview("auth_error", state.localOffset, null, null, "auth")
@@ -1428,12 +1461,20 @@ object ReadBook : CoroutineScope by MainScope() {
         }
     }
 
-    fun applyRemoteTxtProgressForBook(book: Book, remote: TxtSyncRecord, onDone: ((Boolean) -> Unit)? = null) {
+    fun applyRemoteTxtProgressForBook(book: Book, preview: TxtPullPreview, onDone: ((Boolean) -> Unit)? = null) {
         txtSyncScope.launch {
             var ok = false
             try {
                 if (AppConfig.txtSyncEnabled && book.isLocalTxt) {
-                    ok = applyRemoteProgress(book.bookUrl, remote) != null
+                    val config = buildTxtSyncConfig()
+                    val remote = preview.remote
+                    val state = preview.expected
+                    val id = preview.profile
+                    if (config != null && remote != null && state != null && id != null &&
+                        preview.urlKey == book.bookUrl && currentProfile(config, id) &&
+                        TxtProgressSync.check(config, state).record == remote && currentProfile(config, id)) {
+                        ok = applyRemoteProgress(book.bookUrl, remote, state, id) != null
+                    }
                     if (ok && this@ReadBook.book?.bookUrl == book.bookUrl) {
                         appDb.bookDao.getBook(book.bookUrl)?.let { prepareTxtRestore(it) }
                     }
@@ -1497,6 +1538,8 @@ object ReadBook : CoroutineScope by MainScope() {
     }
 
     private fun syncAllTxtBooksInternal(mode: String): TxtSyncReport {
+        require(mode == "sync" || mode == "check")
+        val id = AppConfig.txtProfileId
         if (!AppConfig.txtSyncEnabled) {
             return TxtSyncReport(0, 0, 0, 0, 0, 0, false, "disabled", emptyList())
         }
@@ -1513,11 +1556,18 @@ object ReadBook : CoroutineScope by MainScope() {
         var failed = 0
         var authFailed = false
         for (book in books) {
-            val fresh = appDb.bookDao.getBook(book.bookUrl) ?: book
-            val state = TxtProgressSync.stateFromJson(fresh.config.txtSyncState) ?: continue
+            if (!currentProfile(config, id)) break
+            val fresh = appDb.bookDao.getBook(book.bookUrl) ?: continue
+            val original = TxtProgressSync.stateFromJson(fresh.config.txtSyncState) ?: continue
+            val state = TxtProgressSync.bindProfile(original, id)
             if (state.contentHash.isBlank()) continue
             checked++
             val cloud = TxtProgressSync.check(config, state)
+            if (!currentProfile(config, id)) { failed++; break }
+            if (TxtProgressSync.stateFromJson(appDb.bookDao.getBook(book.bookUrl)?.config?.txtSyncState) != original) {
+                failed++
+                continue
+            }
             when (cloud.status) {
                 "auth_error" -> {
                     failed++
@@ -1552,7 +1602,11 @@ object ReadBook : CoroutineScope by MainScope() {
                         failed++
                         continue
                     }
-                    val total = if (remote.totalLength > 0) remote.totalLength else state.totalLength
+                    if (remote.totalLength != state.totalLength || remote.offset !in 0..state.totalLength) {
+                        failed++
+                        continue
+                    }
+                    val total = state.totalLength
                     if (state.localOffset == remote.offset) {
                         same++
                         if (mode != "check" && state.baseRevision != remote.revision) {
@@ -1562,7 +1616,7 @@ object ReadBook : CoroutineScope by MainScope() {
                     }
                     val localChanged = state.dirty || state.baseRevision == null
                     val remoteSameAsBase =
-                        state.baseRevision != null && state.baseRevision == remote.revision
+                        state.baseRevision != null && state.baseRevision == remote.revision && state.baseOffset == remote.offset
                     when {
                         !localChanged -> {
                             diffs.add(
@@ -1571,8 +1625,8 @@ object ReadBook : CoroutineScope by MainScope() {
                                     remote.offset, total, "different"
                                 )
                             )
-                            if (mode == "sync" || mode == "apply_remote") {
-                                if (applyRemoteProgress(fresh.bookUrl, remote) != null) {
+                            if (mode == "sync" && remote.revision > (state.baseRevision ?: 0)) {
+                                if (applyRemoteProgress(fresh.bookUrl, remote, original, id) != null) {
                                     applied++
                                     appliedUrls.add(fresh.bookUrl)
                                 } else {
@@ -1596,14 +1650,6 @@ object ReadBook : CoroutineScope by MainScope() {
                                         else -> failed++
                                     }
                                 }
-                                "apply_remote" -> {
-                                    if (applyRemoteProgress(fresh.bookUrl, remote) != null) {
-                                        applied++
-                                        appliedUrls.add(fresh.bookUrl)
-                                    } else {
-                                        failed++
-                                    }
-                                }
                             }
                         }
                         else -> {
@@ -1613,19 +1659,8 @@ object ReadBook : CoroutineScope by MainScope() {
                                     remote.offset, total, "conflict"
                                 )
                             )
-                            if (mode == "apply_remote") {
-                                if (applyRemoteProgress(fresh.bookUrl, remote) != null) {
-                                    applied++
-                                    appliedUrls.add(fresh.bookUrl)
-                                } else {
-                                    failed++
-                                }
-                            } else {
-                                conflicts++
-                                if (mode == "sync") {
-                                    stageTxtConflict(fresh, remote)
-                                }
-                            }
+                            conflicts++
+                            if (mode == "sync") stageTxtConflict(fresh, remote, original, id)
                         }
                     }
                 }
@@ -1634,7 +1669,7 @@ object ReadBook : CoroutineScope by MainScope() {
         }
         return TxtSyncReport(
             checked, same, applied, uploaded, conflicts, failed, authFailed,
-            null, diffs, appliedUrls
+            if (checked == 0 && books.isNotEmpty()) "no_state" else null, diffs, appliedUrls
         )
     }
 
@@ -1659,13 +1694,16 @@ object ReadBook : CoroutineScope by MainScope() {
         }
     }
 
-    private fun applyRemoteProgress(bookUrl: String, remote: TxtSyncRecord): Book? {
+    private fun applyRemoteProgress(bookUrl: String, remote: TxtSyncRecord, expected: TxtSyncState, id: String): Book? {
         var updated: Book? = null
         synchronized(txtStateLock) {
             val latest = appDb.bookDao.getBook(bookUrl) ?: return@synchronized
             val state = TxtProgressSync.stateFromJson(latest.config.txtSyncState)
                 ?: return@synchronized
+            if (!AppConfig.txtSyncEnabled || AppConfig.txtProfileId != id || state != expected ||
+                remote.totalLength != state.totalLength || remote.offset !in 0..state.totalLength) return@synchronized
             val merged = state.copy(
+                profileId = id,
                 localOffset = remote.offset,
                 totalLength = if (remote.totalLength > 0) remote.totalLength else state.totalLength,
                 baseRevision = remote.revision,
@@ -1697,12 +1735,13 @@ object ReadBook : CoroutineScope by MainScope() {
         return updated
     }
 
-    private fun stageTxtConflict(book: Book, remote: TxtSyncRecord) {
+    private fun stageTxtConflict(book: Book, remote: TxtSyncRecord, expected: TxtSyncState, id: String) {
         synchronized(txtStateLock) {
-            val latest = appDb.bookDao.getBook(book.bookUrl) ?: book
+            val latest = appDb.bookDao.getBook(book.bookUrl) ?: return
             val state = TxtProgressSync.stateFromJson(latest.config.txtSyncState) ?: return
+            if (!AppConfig.txtSyncEnabled || AppConfig.txtProfileId != id || state != expected) return
             if (state.localOffset == remote.offset) return
-            val staged = state.copy(
+            val staged = TxtProgressSync.bindProfile(state, id).copy(
                 pendingRemote = TxtSyncPendingRemote(remote, state.localOffset),
                 lastError = "conflict"
             )
@@ -1720,7 +1759,7 @@ object ReadBook : CoroutineScope by MainScope() {
         val json = synchronized(txtStateLock) {
             appDb.bookDao.getBook(target.bookUrl)?.config?.txtSyncState
         } ?: target.config.txtSyncState
-        return TxtProgressSync.stateFromJson(json)?.takeIf { it.pendingRemote != null }
+        return TxtProgressSync.stateFromJson(json)?.takeIf { it.profileId == AppConfig.txtProfileId && it.pendingRemote != null }
     }
 
     fun resolveTxtConflictAsync(choice: String, book: Book? = this.book) {
@@ -1764,6 +1803,7 @@ object ReadBook : CoroutineScope by MainScope() {
         synchronized(txtStateLock) {
             val latest = appDb.bookDao.getBook(target.bookUrl) ?: target
             val state = TxtProgressSync.stateFromJson(latest.config.txtSyncState) ?: return false
+            if (!AppConfig.txtSyncEnabled || state.profileId != AppConfig.txtProfileId) return false
             val pending = state.pendingRemote ?: return false
             val resolved = TxtProgressSync.resolveConflict(state, choice) ?: return false
             val finalState = if (choice == "remote") {

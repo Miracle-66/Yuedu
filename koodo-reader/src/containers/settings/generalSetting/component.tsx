@@ -40,7 +40,9 @@ export interface SettingInfoState {
 }
 
 declare var window: any;
-const GeneralSetting = () => {
+const libraryKeys = new Set(['isDisableTrashBin','isHideShelfBook','isDeleteShelfBook','isPreventAdd','isPrecacheBook','isExportOriginalName','isUseOriginalName','isImportPath']);
+const groupOf = (key:string) => libraryKeys.has(key) ? 'library' : ['isDisableAI','isAIAnalyzeTitle'].includes(key) ? 'ai' : 'general';
+const GeneralSetting = ({group='general'}:{group?:'general'|'library'|'ai'}) => {
   const { t } = useTranslation();
   const [state, setState] = useState<Record<string, any>>({
     isImportPath: ConfigService.getReaderConfig("isImportPath") === "yes",
@@ -180,9 +182,11 @@ const GeneralSetting = () => {
       .invoke("reset-main-position", "ping");
     toast.success(t("Reset successful"));
   };
+  const rows = renderSwitchOption(generalSettingList.filter(item=>groupOf(item.propName)===group));
+  if (group !== 'general') return <>{rows}</>;
   return (
       <>
-        {renderSwitchOption(generalSettingList)}
+        {rows}
 
         <div className="setting-dialog-new-title">
           <Trans>Reset main window's position</Trans>

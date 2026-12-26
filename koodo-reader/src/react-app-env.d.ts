@@ -35,6 +35,10 @@ interface ElectronAPI {
   on(channel: string, listener: (payload: any) => void): () => void;
   once(channel: string, listener: (payload: any) => void): () => void;
   removeListener(channel: string, listener: (payload: any) => void): void;
+  txtProgress: {
+    sync<T>(command: import("./utils/reader/txtProgressSyncClient").TxtProgressSyncCommand): { ok: true; value: T } | { ok: false; message: string };
+    invoke<T>(command: import("./utils/reader/txtProgressSyncClient").TxtProgressAsyncCommand): Promise<T>;
+  };
   getPathForFile(file: File): string;
   fs: ElectronFileAPI;
   path: {

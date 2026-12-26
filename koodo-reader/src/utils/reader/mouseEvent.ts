@@ -494,8 +494,9 @@ const gesture = async (rendition: any, type: string) => {
   }
 };
 
-const handleLocation = (key: string, rendition: any) => {
-  let position = rendition.getPosition();
+const handleLocation = (key: string, rendition: any, format: string) => {
+  if (format?.toLowerCase() === "txt") return;
+  const position = rendition.getPosition();
   ConfigService.setObjectConfig(key, position, "recordLocation");
 };
 export const scrollChapter = async (
@@ -551,7 +552,7 @@ export const bindHtmlEvent = (
     "keydown",
     async (event) => {
       await arrowKeys(rendition, event, readerMode, book);
-      handleLocation(key, rendition);
+      handleLocation(key, rendition, book.format);
     },
     { passive: false }
   );
@@ -638,7 +639,7 @@ export const bindHtmlEvent = (
           endWheelTurn();
         }
       }
-      handleLocation(key, rendition);
+      handleLocation(key, rendition, book.format);
     },
     { passive: false }
   );
@@ -653,7 +654,7 @@ export const bindHtmlEvent = (
       if (lock || event.pointerType === "mouse") return;
       lock = true;
       await gesture(rendition, event.type);
-      handleLocation(key, rendition);
+      handleLocation(key, rendition, book.format);
       setTimeout(() => (lock = false), getThrottleTime());
     });
   }
@@ -665,7 +666,7 @@ export const bindHtmlEvent = (
         await sleep(200);
         await rendition.record();
       }
-      handleLocation(key, rendition);
+      handleLocation(key, rendition, book.format);
     },
     { passive: false }
   );
@@ -688,7 +689,7 @@ export const htmlMouseEvent = (
   const key = book.key;
   windowKeydownHandler = async (event) => {
     await arrowKeys(rendition, event, readerMode, book);
-    handleLocation(key, rendition);
+    handleLocation(key, rendition, book.format);
   };
   window.addEventListener("keydown", windowKeydownHandler, { passive: false });
 

@@ -45,7 +45,7 @@
             android:defaultValue="true"
             android:key="syncBookProgress"
             android:summary="@string/sync_book_progress_s"
-            android:title="@string/sync_book_progress_t"
+            android:title="@string/txt_old_webdav"
             app:allowDividerAbove="false"
             app:allowDividerBelow="false"
             app:iconSpaceReserved="false" />

@@ -45,6 +45,7 @@ import {
   throttle,
 } from "../../utils/common";
 import { getOuterDoc } from "../../utils/reader/docUtil";
+import { flushPendingTxtCaptures } from "../../utils/reader/txtProgressSyncClient";
 import { useAppStore } from "../../store/useAppStore";
 
 const QUICK_BUTTON_EDGE_DISTANCE = 40;
@@ -187,6 +188,7 @@ const Reader = () => {
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isAnnotationOpen, htmlBook]);
+  const readingTimeUnloadRef = useRef<(() => void) | null>(null);
   const readingTimeUtilRef = useRef<InstanceType<
     typeof ReadingTimeUtil
   > | null>(null);
@@ -196,21 +198,12 @@ const Reader = () => {
       isElectron
         ? {
             registerUnloadHandler(callback: () => void): () => void {
-              const ipcRenderer = window.electronAPI;
-              // Separate reader window close
-              ipcRenderer.on("before-reader-close", callback);
-              // In-app tab (WebContentsView) close
-              ipcRenderer.on("before-tab-close", callback);
+              readingTimeUnloadRef.current = callback;
               return () => {
-                ipcRenderer.removeListener("before-reader-close", callback);
-                ipcRenderer.removeListener("before-tab-close", callback);
+                if (readingTimeUnloadRef.current === callback) {
+                  readingTimeUnloadRef.current = null;
+                }
               };
-            },
-            onBeforeClose(): void {
-              const ipcRenderer = window.electronAPI;
-              // Reply to whichever close signal is active
-              ipcRenderer.send("reader-close-ready");
-              ipcRenderer.send("tab-close-ready");
             },
           }
         : {
@@ -221,6 +214,38 @@ const Reader = () => {
           }
     );
   }
+  useEffect(() => {
+    if (!isElectron) return;
+    const ipcRenderer: ElectronAPI = window.electronAPI;
+    const replyAfterFlush =
+      (channel: "reader-close-ready" | "tab-close-ready") =>
+      async (request?: { nonce?: unknown }) => {
+        const nonce = request?.nonce;
+        if (typeof nonce !== "string" || !nonce) return;
+        let ok = false;
+        try {
+          await readingTimeUnloadRef.current?.();
+          await flushPendingTxtCaptures();
+          ok = true;
+        } catch (error) {
+          console.error("Reader close flush failed", error);
+        }
+        ipcRenderer.send(channel, { nonce, ok });
+      };
+    // Keep close IPC available before the book's reading timer starts and on retry.
+    const offReader = ipcRenderer.on(
+      "before-reader-close",
+      replyAfterFlush("reader-close-ready")
+    );
+    const offTab = ipcRenderer.on(
+      "before-tab-close",
+      replyAfterFlush("tab-close-ready")
+    );
+    return () => {
+      offReader();
+      offTab();
+    };
+  }, []);
 
   const cancelEnterReader = (position: string) => {
     isEdgeHovering[position] = false;

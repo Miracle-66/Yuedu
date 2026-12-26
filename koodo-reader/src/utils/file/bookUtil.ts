@@ -208,7 +208,7 @@ class BookUtil {
       }
     }
   }
-  static getBookPath(book: Book) {
+  static getBookPath(book: Book, allowExternal = true) {
     if (isElectron) {
       var fs = window.electronAPI.fs;
       var path = window.electronAPI.path;
@@ -219,7 +219,7 @@ class BookUtil {
       );
       if (fs.existsSync(_bookPath)) {
         return _bookPath;
-      } else if (book.path && fs.existsSync(book.path)) {
+      } else if (allowExternal && book.path && fs.existsSync(book.path)) {
         return book.path;
       } else {
         return "";

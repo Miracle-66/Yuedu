@@ -43,28 +43,37 @@ function createTxtSyncServer(options = {}) {
   let store = {};
 
   function load() {
-    if (!filePath) return;
+    if (!filePath) throw new Error('Progress storage path required');
     try {
       const raw = fs.readFileSync(filePath, "utf8");
       const parsed = JSON.parse(raw);
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-        store = parsed;
-      }
-    } catch (_) {
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('Invalid progress store');
+      store = parsed;
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
       store = {};
     }
   }
 
-  function persist() {
-    if (!filePath) return;
+  // Do not expose the revision (even to retries) until rename has succeeded.
+  function commit(key, record, res, status) {
+    const next = { ...store, [key]: record };
+    const tmp = `${filePath}.${process.pid}.${require('crypto').randomUUID()}.tmp`;
     try {
       fs.mkdirSync(path.dirname(filePath), { recursive: true });
-      const tmp = `${filePath}.tmp`;
-      fs.writeFileSync(tmp, JSON.stringify(store), "utf8");
+      const fd = fs.openSync(tmp, 'wx', 0o600);
+      try {
+        fs.writeFileSync(fd, JSON.stringify(next), 'utf8');
+        fs.fsyncSync(fd);
+      } finally { fs.closeSync(fd); }
       fs.renameSync(tmp, filePath);
-    } catch (_) {
-      // Keep serving from memory if persistence fails.
+    } catch (error) {
+      try { fs.unlinkSync(tmp); } catch {}
+      sendJson(res, 503, { code: 'STORAGE_UNAVAILABLE' });
+      return;
     }
+    store = next;
+    sendJson(res, status, record);
   }
 
   function auth(req) {
@@ -158,9 +167,7 @@ function createTxtSyncServer(options = {}) {
         mutationId,
         updatedAt: utcNow(),
       };
-      store[key] = record;
-      persist();
-      sendJson(res, 201, record);
+      commit(key, record, res, 201);
       return;
     }
     const sameMutation =
@@ -194,9 +201,7 @@ function createTxtSyncServer(options = {}) {
       mutationId,
       updatedAt: utcNow(),
     };
-    store[key] = next;
-    persist();
-    sendJson(res, 200, next);
+    commit(key, next, res, 200);
   }
 
   async function start() {

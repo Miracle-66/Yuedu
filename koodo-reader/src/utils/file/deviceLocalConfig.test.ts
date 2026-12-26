@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isDeviceLocalConfigKey } from "./deviceLocalConfig";
+import { isDeviceLocalConfigKey,portableConfig } from "./deviceLocalConfig";
 
 describe("isDeviceLocalConfigKey", () => {
   it("keeps security switches out of portable config", () => {
@@ -17,13 +17,18 @@ describe("isDeviceLocalConfigKey", () => {
     ).toBe(true);
   });
 
+  it('isolates nested device switches in both directions',()=>{
+    const input={fontSize:17,txtSyncEnabled:'no',localTxtSync:'yes',isEnableKoReaderSync:'yes'};
+    for(const k of ['txtSyncEnabled','localTxtSync','isEnableKoReaderSync']) expect(isDeviceLocalConfigKey(k)).toBe(true);
+    expect(portableConfig('readerConfig',input)).toEqual({fontSize:17});
+    expect(portableConfig('readerConfig',JSON.stringify(input))).toBe('{"fontSize":17}');
+    expect(portableConfig('readerConfig',input,{txtSyncEnabled:'yes'})).toEqual({fontSize:17,txtSyncEnabled:'yes'});
+  });
   it("still imports ordinary reading preferences", () => {
     for (const key of [
       "theme",
       "fontSize",
       "lang",
-      "txtSyncEnabled",
-      "isEnableKoReaderSync",
       "yueduHarnessMarker",
     ]) {
       expect(isDeviceLocalConfigKey(key)).toBe(false);

@@ -383,6 +383,14 @@ export const cleanText = (str) => {
     )
     .join("");
 };
+// “你忘了第九章的剧情吗？”这类正文引用不是标题：
+// “第”不在行首时，前面只允许【（之类的包裹符号，不能是引号或动词短语。
+const chapterPrefixOK = (line: string, at: number) => {
+  if (at <= 0) return true;
+  const prefix = line.substring(0, at);
+  if (prefix.length > 2) return false;
+  return !/[“”‘’「」『』"'了是在到过见忘]/.test(prefix);
+};
 export const isTitle = (line: any, parserRegex: string = "") => {
   if (parserRegex) {
     return new RegExp(parserRegex).test(line);
@@ -397,6 +405,7 @@ export const isTitle = (line: any, parserRegex: string = "") => {
       (line.startsWith("卷") && startWithJUAN(line)) ||
       (line.indexOf("第") > -1 &&
         line.lastIndexOf("第") < 7 &&
+        chapterPrefixOK(line, line.indexOf("第")) &&
         startWithDI(line.substr(line.indexOf("第")))))
   );
 };
@@ -420,16 +429,35 @@ const isStartWithNumAndChars = (line: string) => {
     ).length > 0
   );
 };
+// 正文里“第一节课…”“第二回合…”“这第一篇…”这类句子不是章节标题：
+// 关键字后面必须是分隔符或短标题，不能直接接续成词、接标点或接长句。
+const titleBoundaryOK = (line: string, keyword: string, end: number) => {
+  if (keyword === " " || keyword === "\u3000") return true;
+  const rest = line.substring(end);
+  if (rest === "") return true;
+  if (/^[ \t\u3000：:·、.．\-—–~～(（【\[]/.test(rest)) return true;
+  if (/^[，。；！？、：”’」』）】,.!?;:]/.test(rest)) return false;
+  if (keyword === "回" && /^[合应记忆]/.test(rest)) return false;
+  if (keyword === "节" && /^课/.test(rest)) return false;
+  if (keyword === "部" && /^分/.test(rest)) return false;
+  if (keyword === "篇" && /^章/.test(rest)) return false;
+  if (rest.length > 30) return false;
+  if (/[。！？]$/.test(rest) && rest.length > 12) return false;
+  return true;
+};
 const startWithDI = (line) => {
   let flag = false;
   for (let i = 0; i < keywords.length; i++) {
+    const end = line.indexOf(keywords[i]);
+    if (end < 1) continue;
+    const middle = line.substring(1, end).trim();
     if (
-      /^[\u96f6\u4e00\u4e8c\u4e09\u56db\u4e94\u516d\u4e03\u516b\u4e5d\u5341\u767e\u5343\u4e07\u4ebf\u5146\u5eff\u5345\u62fe\u4f70\u4edf\u58f9\u8d30\u53c1\u8086\u4f0d\u9646\u67d2\u634c\u7396\u4e24\u842c\u5169]+$/.test(
-        line.substring(1, line.indexOf(keywords[i])).trim()
-      ) ||
-      /^\d+$/.test(line.substring(1, line.indexOf(keywords[i])).trim())
+      /^[\u96f6\u4e00\u4e8c\u4e09\u56db\u4e94\u516d\u4e03\u516b\u4e5d\u5341\u767e\u5343\u4e07\u4ebf\u5146\u5eff\u5345\u62fe\u4f70\u4edf\u58f9\u8d30\u53c1\u8086\u4f0d\u9646\u67d2\u634c\u7396\u4e24\u842c\u5169]+$/.test(middle) ||
+      /^[0-9\uff10-\uff19]+$/.test(middle)
     ) {
-      flag = true;
+      if (titleBoundaryOK(line, keywords[i], end + keywords[i].length)) {
+        flag = true;
+      }
     }
     if (flag) break;
   }

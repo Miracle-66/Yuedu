@@ -3,7 +3,6 @@ import "./settingDialog.css";
 import { useAppStore } from "../../../store/useAppStore";
 import { Trans } from "react-i18next";
 import GeneralSetting from "../../../containers/settings/generalSetting";
-import AccountSetting from "../../../containers/settings/accountSetting";
 import PluginSetting from "../../../containers/settings/pluginSetting";
 import ReadingSetting from "../../../containers/settings/readingSetting";
 import AppearanceSetting from "../../../containers/settings/appearanceSetting";
@@ -17,139 +16,66 @@ import TextSetting from "../../../containers/settings/textSetting";
 import MoreSetting from "../../../containers/settings/moreSetting";
 import ShortcutSetting from "../../../containers/settings/shortcutSetting";
 
-interface SettingPage {
-  mode: string;
-  label: string;
-  icon: string;
-  fontSize: string;
-  group: number;
-  component: React.ReactNode;
-  /** Hidden pages are reachable from in-reader prompts but have no sidebar row. */
-  visible?: boolean;
-}
-
-// One table drives the sidebar rows, the header title and the body, so a page
-// can no longer show another page's content.
-const SETTING_PAGES: SettingPage[] = [
-  { mode: "general", label: "General", icon: "icon-setting", fontSize: "", group: 1, component: <GeneralSetting /> },
-  { mode: "data", label: "Data", icon: "icon-archive", fontSize: "15px", group: 1, component: <DataSetting /> },
-  { mode: "reading", label: "Reading", icon: "icon-bookshelf-line", fontSize: "", group: 1, component: <ReadingSetting /> },
-  { mode: "shortcut", label: "Shortcuts", icon: "icon-keyboard", fontSize: "", group: 1, component: <ShortcutSetting /> },
-  { mode: "appearance", label: "Appearance", icon: "icon-highlight-line", fontSize: "20px", group: 1, component: <AppearanceSetting /> },
-  { mode: "more", label: "More settings", icon: "icon-more", fontSize: "13px", group: 1, component: <MoreSetting /> },
-  { mode: "about", label: "About", icon: "icon-detail", fontSize: "18px", group: 1, component: <AboutSetting /> },
-  { mode: "plugins", label: "Plugins", icon: "icon-internet", fontSize: "", group: 2, component: <PluginSetting /> },
-  { mode: "ai", label: "AI service", icon: "icon-idea-line", fontSize: "18px", group: 2, component: <AISetting /> },
-  { mode: "background", label: "Background", icon: "icon-image", fontSize: "18px", group: 2, component: <BackgroundSetting /> },
-  { mode: "font", label: "Font management", icon: "icon-font", fontSize: "18px", group: 2, component: <FontSetting /> },
-  { mode: "chapter", label: "TXT parser", icon: "icon-convert-text", fontSize: "19px", group: 2, component: <ChapterSetting /> },
-  { mode: "text", label: "Text rules", icon: "icon-edit-line", fontSize: "18px", group: 2, component: <TextSetting /> },
-  { mode: "account", label: "Account", icon: "icon-user", fontSize: "", group: 2, component: <AccountSetting />, visible: false },
-];
-
+type Page = { title:string; parent:string; icon?:string; view:React.ReactNode };
+const pages:Record<string,Page> = {
+  general:{title:'通用',parent:'general',icon:'icon-setting',view:<GeneralSetting/>},
+  reading:{title:'阅读与排版',parent:'reading',icon:'icon-bookshelf-line',view:<ChapterSetting/>},
+  data:{title:'书库管理',parent:'data',icon:'icon-archive',view:<DataSetting section="library"/>},
+  progress:{title:'阅读进度',parent:'progress',icon:'icon-convert-text',view:<DataSetting section="progress"/>},
+  transfer:{title:'局域网传书',parent:'transfer',icon:'icon-internet',view:<DataSetting section="transfer"/>},
+  more:{title:'高级',parent:'more',icon:'icon-more',view:<MoreSetting/>},
+  shortcut:{title:'快捷键',parent:'general',view:<ShortcutSetting/>},
+  windows:{title:'阅读窗口',parent:'general',view:<ReadingSetting/>},
+  about:{title:'关于',parent:'general',view:<AboutSetting/>},
+  background:{title:'背景图片',parent:'reading',view:<BackgroundSetting/>},
+  font:{title:'字体管理',parent:'reading',view:<FontSetting/>},
+  appearance:{title:'界面与封面',parent:'general',view:<AppearanceSetting/>},
+  imports:{title:'导入与删除',parent:'data',view:<GeneralSetting group="library"/>},
+  text:{title:'显示替换规则',parent:'reading',view:<TextSetting/>},
+  cleanup:{title:'净化副本',parent:'data',view:<DataSetting section="cleanup"/>},
+  backup:{title:'快照与导入导出',parent:'data',view:<DataSetting section="backup"/>},
+  cache:{title:'缓存与重置',parent:'data',view:<DataSetting section="cache"/>},
+  host:{title:'本机托管',parent:'progress',view:<DataSetting section="host"/>},
+  legacy:{title:'旧版同步',parent:'more',view:<DataSetting section="legacy"/>},
+  plugins:{title:'插件',parent:'more',view:<PluginSetting/>},
+  ai:{title:'AI 服务',parent:'more',view:<><GeneralSetting group="ai"/><AISetting/></>},
+};
 const SettingDialog = () => {
-  const settingMode = useAppStore((s) => s.manager.settingMode);
-  const handleSetting = useAppStore((s) => s.handleSetting);
-  const handleFetchPlugins = useAppStore((s) => s.handleFetchPlugins);
-  const handleFetchDataSourceList = useAppStore(
-    (s) => s.handleFetchDataSourceList
-  );
-  const handleFetchDefaultSyncOption = useAppStore(
-    (s) => s.handleFetchDefaultSyncOption
-  );
-  const handleSettingMode = useAppStore((s) => s.handleSettingMode);
-  const contentRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    handleFetchPlugins();
-    handleFetchDataSourceList();
-    handleFetchDefaultSyncOption();
-  }, []);
-
-  useEffect(() => {
-    contentRef.current?.scrollTo(0, 0);
-  }, [settingMode]);
-
-  const page = SETTING_PAGES.find((item) => item.mode === settingMode);
-
-  const renderSidebarItem = (item: SettingPage) => {
-    const isActive = settingMode === item.mode;
-    return (
-      <div
-        className={"setting-dialog-sidebar-item" + (isActive ? " active" : "")}
-        key={item.mode}
-        onClick={() => {
-          handleSettingMode(item.mode);
-        }}
-      >
-        <span
-          className={"setting-dialog-sidebar-icon " + item.icon}
-          style={item.fontSize ? { fontSize: item.fontSize } : {}}
-        ></span>
-        <Trans>{item.label}</Trans>
-      </div>
-    );
-  };
-
-  return (
-    <div className="setting-dialog-container">
-      {/* Left sidebar */}
-      <div className="setting-dialog-sidebar">
-        <div className="setting-dialog-sidebar-title">
-          <Trans>Setting</Trans>
-        </div>
-
-        <div className="setting-dialog-sidebar-group">
-          {SETTING_PAGES.filter((item) => item.group === 1 && item.visible !== false).map(
-            renderSidebarItem
-          )}
-        </div>
-
-        <hr className="setting-dialog-sidebar-divider" />
-
-        <div className="setting-dialog-sidebar-group">
-          {SETTING_PAGES.filter((item) => item.group === 2 && item.visible !== false).map(
-            renderSidebarItem
-          )}
-        </div>
-      </div>
-
-      {/* 右侧主内容区 */}
-      <div className="setting-dialog-main">
-        <div className="setting-dialog-main-header">
-          <Trans>{page ? page.label : "Setting"}</Trans>
-        </div>
-
-        <div
-          className="setting-close-container"
-          onClick={() => {
-            handleSetting(false);
-            handleSettingMode("general");
-          }}
-        >
-          <span className="icon-close setting-close"></span>
-        </div>
-
-        <div className="setting-dialog-info" ref={contentRef}>
-          {page ? (
-            page.component
-          ) : (
-            <div className="setting-page-missing">
-              <div className="setting-dialog-new-title">
-                <Trans>This page is not part of the local build</Trans>
-              </div>
-              <p className="setting-option-subtitle">
-                <Trans>
-                  Reading progress for TXT books is handled under Data. Cloud
-                  library sync and the old backup routes are disabled here.
-                </Trans>
-              </p>
-            </div>
-          )}
-        </div>
+  const mode = useAppStore(s=>s.manager.settingMode);
+  const go = useAppStore(s=>s.handleSettingMode);
+  const close = useAppStore(s=>s.handleSetting);
+  const plugins = useAppStore(s=>s.handleFetchPlugins);
+  const id = mode === 'chapter' ? 'reading' : mode;
+  const page = Object.hasOwn(pages,id) ? pages[id] : undefined;
+  const root = page?.parent;
+  const content = useRef<HTMLDivElement>(null);
+  useEffect(()=>{
+    content.current?.scrollTo(0,0);
+    if (id === 'plugins') plugins();
+  },[id,plugins]);
+  const links = Object.entries(pages).filter(([key,p])=>p.parent===root && key!==root);
+  return <div className="setting-dialog-container">
+    <div className="setting-dialog-sidebar">
+      <div className="setting-dialog-sidebar-title"><Trans>Setting</Trans></div>
+      <div className="setting-dialog-sidebar-group">
+        {Object.entries(pages).filter(([key,p])=>key===p.parent).map(([key,p])=>
+          <div key={key} className={'setting-dialog-sidebar-item'+(root===key?' active':'')} onClick={()=>go(key)}>
+            <span className={'setting-dialog-sidebar-icon '+p.icon}/>{p.title}
+          </div>)}
       </div>
     </div>
-  );
+    <div className="setting-dialog-main">
+      <div className="setting-dialog-main-header">{page?.title || '设置'}</div>
+      <div className="setting-close-container" onClick={()=>{close(false);go('general')}}><span className="icon-close setting-close"/></div>
+      <div className="setting-dialog-info" ref={content}>
+        {links.length>0 && <div style={{display:'flex',flexWrap:'wrap',columnGap:18,rowGap:4,margin:'0 25px 16px',fontSize:14,borderBottom:'1px solid #8884'}}>
+          {[[root!,pages[root!]] as const,...links].map(([key,p])=><button type="button" key={key}
+            aria-pressed={key===id} style={{color:'inherit',font:'inherit',cursor:'pointer',border:0,background:'transparent',padding:'6px 0',borderBottom:key===id?'2px solid currentColor':'2px solid transparent'}}
+            onClick={()=>go(key)}>{key==='reading'?'TXT 分章':key==='data'?'书库位置':key==='progress'?'同步设置':key==='general'?'常规':key==='more'?'隐私与网络':p.title}</button>)}
+        </div>}
+        <div key={id}>{page?.view ?? '当前版本未启用此功能'}</div>
+      </div>
+    </div>
+  </div>;
 };
-
 export default SettingDialog;

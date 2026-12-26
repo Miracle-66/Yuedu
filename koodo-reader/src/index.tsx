@@ -13,50 +13,42 @@ import {
   applyAppBackgroundImage,
 } from "./utils/reader/launchUtil";
 import {
+  getTxtSyncPolicy,
   initExternalLinkGuard,
-  migrateConfig,
-  applyTxtSyncPolicy,
   isTxtSyncEnabled,
+  migrateConfig,
 } from "./utils/common";
 import { ConfigService } from "./assets/lib/kookit-extra-browser.min";
 import { isElectron } from "react-device-detect";
 import {
   adoptLocalTxtSyncService,
   getTxtSyncConfig,
+  initializeDesktopTxtSync,
   seedTxtSyncWithCurrentService,
-  startTxtProgressSync,
-} from "./utils/reader/txtProgressSync";
+} from "./utils/reader/txtProgressSyncClient";
 initTheme();
 initSystemFont();
 migrateConfig();
 initExternalLinkGuard();
 applyCustomSystemCSS();
 applyAppBackgroundImage();
-if (isElectron && typeof window !== "undefined" && (window as any).electronAPI) {
-  const electronAPI = (window as any).electronAPI;
-  // Opening the app only wires the client to whatever service the user chose;
-  // a running local server never overrides a manual public configuration.
-  applyTxtSyncPolicy();
-  const resumeClient = () => {
-    if (!isTxtSyncEnabled() || !getTxtSyncConfig()) {
-      return;
+if (
+  isElectron &&
+  typeof window !== "undefined" &&
+  window.electronAPI?.txtProgress
+) {
+  const electronAPI = window.electronAPI;
+  void (async () => {
+    if (!initializeDesktopTxtSync(getTxtSyncPolicy())) return;
+    // A running local server never overrides a manual public configuration.
+    if (ConfigService.getReaderConfig("localTxtSync") === "yes") {
+      const info = await electronAPI.invoke("txt-sync-service-start");
+      if (info) adoptLocalTxtSyncService(info);
     }
-    void seedTxtSyncWithCurrentService();
-    startTxtProgressSync();
-  };
-  if (ConfigService.getReaderConfig("localTxtSync") === "yes") {
-    electronAPI
-      .invoke("txt-sync-service-start")
-      .then((info: any) => {
-        if (info) {
-          adoptLocalTxtSyncService(info);
-        }
-        resumeClient();
-      })
-      .catch(() => undefined);
-  } else {
-    resumeClient();
-  }
+    if (isTxtSyncEnabled() && getTxtSyncConfig()) {
+      await seedTxtSyncWithCurrentService();
+    }
+  })().catch(() => console.warn("Failed to start desktop TXT progress sync"));
 }
 const container = document.getElementById("root")!;
 createRoot(container).render(<Router />);

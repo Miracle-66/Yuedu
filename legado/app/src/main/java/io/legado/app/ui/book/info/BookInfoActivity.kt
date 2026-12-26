@@ -435,7 +435,8 @@ class BookInfoActivity :
             when (preview.kind) {
                 "disabled" -> toastOnUi(R.string.txt_sync_disabled)
                 "not_configured" -> toastOnUi(R.string.txt_sync_not_configured)
-                "not_txt", "no_state" -> toastOnUi(R.string.txt_sync_no_book)
+                "not_txt" -> toastOnUi(R.string.txt_sync_no_book)
+                "no_state" -> toastOnUi(R.string.txt_not_indexed)
                 "auth_error" -> toastOnUi(R.string.txt_sync_pull_auth)
                 "retry" -> toastOnUi(R.string.txt_sync_pull_network)
                 "not_uploaded" -> toastOnUi(R.string.txt_sync_pull_not_uploaded)
@@ -457,7 +458,7 @@ class BookInfoActivity :
                 )
             )
             okButton {
-                ReadBook.applyRemoteTxtProgressForBook(book, remote) { ok ->
+                ReadBook.applyRemoteTxtProgressForBook(book, preview) { ok ->
                     if (isFinishing || isDestroyed) return@applyRemoteTxtProgressForBook
                     toastOnUi(if (ok) R.string.txt_sync_pull_done else R.string.txt_sync_pull_error)
                 }

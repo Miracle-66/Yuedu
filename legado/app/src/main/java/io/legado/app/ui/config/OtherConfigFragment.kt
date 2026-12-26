@@ -66,6 +66,13 @@ class OtherConfigFragment : PreferenceFragment(),
     private var onlyUpdateReadPref: Preference? = null
 
     override fun onCreatePreferences(savedInstanceState: Bundle?, rootKey: String?) {
+        if (tag == ConfigTag.TXT_CONFIG) {
+            addPreferencesFromResource(R.xml.pref_config_txt_progress)
+            upPreferenceSummary(PreferKey.txtSyncBaseUrl, AppConfig.txtSyncBaseUrl.orEmpty().ifBlank { getString(R.string.txt_sync_not_set) })
+            upPreferenceSummary(PreferKey.txtSyncDeviceId, AppConfig.txtSyncDeviceId.orEmpty().ifBlank { "android" })
+            upPreferenceSummary(PreferKey.txtSyncToken, maskedTxtSyncToken())
+            return
+        }
         putPrefBoolean(PreferKey.processText, isProcessTextEnabled())
         addPreferencesFromResource(R.xml.pref_config_other)
         upPreferenceSummary(PreferKey.userAgent, AppConfig.userAgent)
@@ -79,20 +86,6 @@ class OtherConfigFragment : PreferenceFragment(),
         upPreferenceSummary(PreferKey.bitmapCacheSize, AppConfig.bitmapCacheSize.toString())
         upPreferenceSummary(PreferKey.imageRetainNum, AppConfig.imageRetainNum.toString())
         upPreferenceSummary(PreferKey.sourceEditMaxLine, AppConfig.sourceEditMaxLine.toString())
-        upPreferenceSummary(
-            PreferKey.txtSyncBaseUrl,
-            AppConfig.txtSyncBaseUrl.orEmpty().ifBlank {
-                getString(R.string.txt_sync_not_set)
-            }
-        )
-        upPreferenceSummary(PreferKey.txtSyncToken, maskedTxtSyncToken())
-        upPreferenceSummary(
-            PreferKey.txtSyncDeviceId,
-            AppConfig.txtSyncDeviceId.orEmpty().ifBlank { "android" }
-        )
-        if (AppConfig.txtSyncAuto && AppConfig.txtSyncBaseUrl.orEmpty().isBlank()) {
-            discoverTxtSync()
-        }
         onlyUpdateReadPref = findPreference<Preference>(PreferKey.onlyUpdateRead)?.also {
             it.isVisible = AppConfig.autoRefreshBook
         }
@@ -147,7 +140,7 @@ class OtherConfigFragment : PreferenceFragment(),
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
-        activity?.setTitle(R.string.other_setting)
+        activity?.setTitle(if (tag == ConfigTag.TXT_CONFIG) R.string.txt_sync_config else R.string.other_setting)
         preferenceManager.sharedPreferences?.registerOnSharedPreferenceChangeListener(this)
         listView.setEdgeEffectColor(primaryColor)
     }
@@ -159,6 +152,7 @@ class OtherConfigFragment : PreferenceFragment(),
 
     override fun onPreferenceTreeClick(preference: Preference): Boolean {
         when (preference.key) {
+            "findProgressHost" -> discoverTxtSync()
             PreferKey.userAgent -> showUserAgentDialog()
             PreferKey.customHosts -> showCustomHostsDialog()
             PreferKey.videoSetting -> showDialogFragment(SettingsDialog(requireActivity()))
@@ -332,11 +326,6 @@ class OtherConfigFragment : PreferenceFragment(),
                 AppConfig.txtSyncDeviceId.orEmpty().ifBlank { "android" }
             )
 
-            PreferKey.txtSyncAuto -> {
-                if (AppConfig.txtSyncAuto) {
-                    discoverTxtSync()
-                }
-            }
         }
     }
 
@@ -355,6 +344,13 @@ class OtherConfigFragment : PreferenceFragment(),
             customView { alertBinding.root }
             okButton {
                 val value = alertBinding.editView.text?.toString()?.trim()
+                if ((key == PreferKey.txtSyncToken && !value.isNullOrBlank() && value != AppConfig.txtSyncToken) ||
+                    (key == PreferKey.txtSyncBaseUrl && value.orEmpty() != AppConfig.txtSyncBaseUrl.orEmpty())) {
+                    AppConfig.rotateTxtProfile()
+                }
+                if (key == PreferKey.txtSyncBaseUrl && value.orEmpty() != AppConfig.txtSyncBaseUrl.orEmpty()) {
+                    removePref(PreferKey.txtSyncToken)
+                }
                 if (value.isNullOrBlank()) {
                     if (!keepOnBlank) {
                         removePref(key)

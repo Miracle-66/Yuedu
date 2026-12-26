@@ -320,20 +320,11 @@ abstract class BaseBookshelfFragment(layoutId: Int) : VMBaseFragment<BookshelfVi
         }
     }
 
-    private fun applyCloudTxtDiffs() {
-        ReadBook.syncAllTxtBooksAsync("apply_remote") { report ->
-            if (isAdded) {
-                val message = StringBuilder(getString(R.string.txt_sync_applied_count, report.applied))
-                if (report.failed > 0) {
-                    message.append("\n")
-                        .append(getString(R.string.txt_sync_sync_failed, report.failed))
-                }
-                toastOnUi(message.toString())
-            }
-        }
-    }
-
     private fun showTxtSyncReport(report: ReadBook.TxtSyncReport) {
+        if (report.error == "disabled" || report.error == "no_state") {
+            toastOnUi(if (report.error == "disabled") R.string.txt_sync_disabled else R.string.txt_not_indexed)
+            return
+        }
         if (report.error == "not_configured") {
             toastOnUi(R.string.txt_sync_not_configured)
             return
@@ -386,16 +377,13 @@ abstract class BaseBookshelfFragment(layoutId: Int) : VMBaseFragment<BookshelfVi
         }
         alert(R.string.txt_sync_check_title) {
             setMessage(message.toString())
-            if (diffs.any { it.remoteOffset != null }) {
-                positiveButton(R.string.txt_sync_use_cloud_all) { applyCloudTxtDiffs() }
-                negativeButton(R.string.close) {}
-            } else {
-                positiveButton(R.string.close) {}
-            }
+            positiveButton(R.string.close) {}
         }
     }
 
     private fun buildTxtSyncMessage(report: ReadBook.TxtSyncReport): String {
+        if (report.error == "disabled") return getString(R.string.txt_sync_disabled)
+        if (report.error == "no_state") return getString(R.string.txt_not_indexed)
         if (report.error == "not_configured") return getString(R.string.txt_sync_not_configured)
         if (report.authFailed) return getString(R.string.txt_sync_pull_auth)
         if (report.checked == 0) return getString(R.string.txt_sync_no_books)

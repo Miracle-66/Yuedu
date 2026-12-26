@@ -36,23 +36,9 @@ const ReaderBottomToolbar = (props: ReaderBottomToolbarProps) => {
   });
 
   const saveNativePosition = (position: any) => {
-    const existing = ConfigService.getObjectConfig(
-      currentBook.key,
-      "recordLocation",
-      {}
-    );
-    const merged: any = { ...position };
-    for (const key of [
-      "txtOffset",
-      "txtTotalLength",
-      "txtContentHash",
-      "txtNormalizeVersion",
-    ]) {
-      if (existing[key] !== undefined) {
-        merged[key] = existing[key];
-      }
-    }
-    ConfigService.setObjectConfig(currentBook.key, merged, "recordLocation");
+    // TXT writes are owned by the viewer's canonical capture, including its native fields.
+    if (currentBook.format?.toLowerCase() === "txt") return;
+    ConfigService.setObjectConfig(currentBook.key, position, "recordLocation");
   };
 
   const handleSaveLocation = () => {

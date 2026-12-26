@@ -1,5 +1,6 @@
 import { ConfigService, CollectionUtil } from "../../assets/lib/kookit-extra-browser.min";
 import i18n from "../../i18n";
+import { applyTxtSyncPolicy } from "../common";
 
 const collectionUtil = new CollectionUtil(ConfigService);
 
@@ -77,15 +78,18 @@ export function addBooksToFavorite(bookKeys: string[]): number {
     ConfigService.getAllListConfig("deletedBooks")
   );
   let added = 0;
+  let restored = false;
   for (const key of bookKeys) {
     if (existing.has(key)) continue;
     ConfigService.setListConfig(key, "favoriteBooks");
     if (deleted.has(key)) {
       ConfigService.deleteListConfig(key, "deletedBooks");
+      restored = true;
     }
     existing.add(key);
     added++;
   }
+  if (restored) applyTxtSyncPolicy();
   return added;
 }
 
@@ -105,5 +109,6 @@ export function moveBooksToTrash(bookKeys: string[]): number {
   if (bookOnlyKeys.length > 0) {
     collectionUtil.removeBooksFromAllCollections(bookOnlyKeys);
   }
+  if (moved > 0) applyTxtSyncPolicy();
   return moved;
 }

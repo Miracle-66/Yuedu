@@ -35,10 +35,14 @@ import {
   ocrTesseractLangList,
 } from "../constants/dropdownList";
 import TokenService from "./storage/tokenService";
+import { setTxtSyncGate, setTxtSyncNamespace } from "./reader/txtProgressSync";
 import {
-  setTxtSyncGate,
-  setTxtSyncNamespace,
-} from "./reader/txtProgressSync";
+  checkTxtSyncAll,
+  getTxtSyncConfig,
+  pauseTxtSyncQueue,
+  updateDesktopTxtSyncPolicy,
+  type TxtProgressPolicy,
+} from "./reader/txtProgressSyncClient";
 import { getBuiltinPluginDefinition } from "./plugins/catalog";
 import DOMPurify, { type Config } from "dompurify";
 declare var window: any;
@@ -1695,6 +1699,7 @@ export const clearAllData = async () => {
   // A custom library path only lives in localStorage; reading it after the
   // wipe would silently fall back to the default data folder.
   const storageLocation = isElectron ? getStorageLocation() : "";
+  if (isElectron) pauseTxtSyncQueue(true);
   localStorage.clear();
   sessionStorage.clear();
   if (deviceUuid && !isElectron) {
@@ -1711,11 +1716,11 @@ export const clearAllData = async () => {
         storagePath: storageLocation,
       });
     }
+    const ipcRenderer = window.electronAPI;
+    await ipcRenderer.invoke("clear-all-data", {});
     if (fs.existsSync(storageLocation)) {
       fs.rmSync(storageLocation, { recursive: true, force: true });
     }
-    const ipcRenderer = window.electronAPI;
-    ipcRenderer.invoke("clear-all-data", {});
   }
   await localforage.clear();
 };
@@ -2994,7 +2999,18 @@ export interface LibrarySelection {
   rejected: LibraryRejection[];
 }
 
-const txtPurposes: LibraryPurpose[] = ["transfer", "clean"];
+const txtPurposes: LibraryPurpose[] = ["transfer", "clean", "sync"];
+
+export async function checkActiveTxtBooks(upload:boolean) {
+  const storage = getStorageLocation();
+  const profile = getTxtSyncConfig()?.profileId;
+  if (!isTxtSyncEnabled()) throw new Error('进度同步已关闭');
+  const {candidates} = await listActiveBooks('sync');
+  if (!isTxtSyncEnabled() || storage !== getStorageLocation() || profile !== getTxtSyncConfig()?.profileId) {
+    throw new Error('书库或服务已切换，请重新检查');
+  }
+  return checkTxtSyncAll(upload,candidates.map(({record})=>String(record.key)));
+}
 
 /** The bookshelf boundary shared by transfer, cleanup, sync and export.
  *  Only records reachable from the active library are offered, and every
@@ -3036,7 +3052,7 @@ export const listActiveBooks = async (
       rejected.push({ key, name, reason: "not_txt" });
       continue;
     }
-    let path = BookUtil.getBookPath(record) || "";
+    let path = BookUtil.getBookPath(record, purpose !== 'clean') || "";
     if (!path && purpose === "transfer" && record.path) {
       path = String(record.path);
     }
@@ -3063,20 +3079,27 @@ export const listActiveBooks = async (
 export const isTxtSyncEnabled = () =>
   ConfigService.getReaderConfig("txtSyncEnabled") !== "no";
 
-/** Single place that decides whether a book may reach the progress service:
- *  the master switch, the recycle bin and the currently opened library. The
- *  switch and the recycle bin are read at decision time so a change takes
- *  effect on the next request instead of the next reload. */
+export const getTxtSyncPolicy = (): TxtProgressPolicy => ({
+  namespace: getStorageLocation() || "",
+  enabled: isTxtSyncEnabled(),
+  deletedKeys: ConfigService.getAllListConfig("deletedBooks"),
+});
+
+/** Publish library policy to the desktop owner; without a bridge, keep the
+ *  web gate reading the master switch and recycle bin at request time. */
 export const applyTxtSyncPolicy = (): boolean => {
-  setTxtSyncNamespace(getStorageLocation() || "");
-  setTxtSyncGate((key: string) => {
-    if (!isTxtSyncEnabled()) {
-      return false;
-    }
-    const deleted: string[] = ConfigService.getAllListConfig("deletedBooks");
-    return !deleted.includes(key);
-  });
-  return isTxtSyncEnabled();
+  const policy = getTxtSyncPolicy();
+  if (!updateDesktopTxtSyncPolicy(policy)) {
+    setTxtSyncNamespace(policy.namespace);
+    setTxtSyncGate((key: string) => {
+      if (!isTxtSyncEnabled()) {
+        return false;
+      }
+      const deleted: string[] = ConfigService.getAllListConfig("deletedBooks");
+      return !deleted.includes(key);
+    });
+  }
+  return policy.enabled;
 };
 
 export type DeleteAction =

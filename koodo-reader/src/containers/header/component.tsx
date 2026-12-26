@@ -31,12 +31,12 @@ import {
   confirmBrowserStorageWarningAsync,
   getBookPartialMd5,
   getTaskStats,
-  isTxtSyncEnabled,
+  isTxtSyncEnabled,checkActiveTxtBooks,
   scanFolderForNewBooks,
   showTaskProgress,
   AUTO_IMPORT_FOLDERS_KEY,
 } from "../../utils/common";
-import { checkTxtSyncAll } from "../../utils/reader/txtProgressSync";
+import { formatTxtCheck } from "../../utils/reader/txtProgressSync";
 import { driveList } from "../../constants/driveList";
 import { LocalFileManager } from "../../utils/file/localFile";
 import TokenService from "../../utils/storage/tokenService";
@@ -280,7 +280,7 @@ const Header = (props: HeaderProps) => {
       position: "bottom-center",
     });
     try {
-      const report = await checkTxtSyncAll();
+      const report = await checkActiveTxtBooks(false);
       if (report.requiresConfig) {
         toast.error(t("No TXT progress service configured"), {
           id: "txt-sync",
@@ -288,18 +288,8 @@ const Header = (props: HeaderProps) => {
         });
         return;
       }
-      if (report.applied > 0) {
-        handleFetchBooks();
-      }
-      toast(
-        t("Checked {{checked}} books: {{applied}} pulled, {{uploaded}} pushed, {{conflicts}} conflicts, {{failed}} failed", {
-          checked: report.checked,
-          applied: report.applied,
-          uploaded: report.uploaded,
-          conflicts: report.conflicts,
-          failed: report.failed,
-        }),
-        { id: "txt-sync", duration: 6000 }
+      toast(formatTxtCheck(report),
+        { id: 'txt-sync', duration: 6000 }
       );
     } catch (error) {
       console.error(error);

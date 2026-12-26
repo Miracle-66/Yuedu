@@ -54,10 +54,15 @@ const {
 } = require("./src/utils/main/tar-index");
 const { createLanServer } = require("./scripts/lanServer");
 const { createTxtSyncServer } = require("./scripts/txtSyncServer");
+const { createTxtSyncOwner } = require("./src/utils/main/txt-sync-owner");
+const txtSyncCore = require("./build/main/txtProgressSync");
 const http = require("http");
 const FIXED_TXT_SYNC_PORT = 8787;
 const FIXED_TXT_SYNC_TOKEN = "yuedu-local";
 let txtSyncServer = null;
+let txtSyncServiceInfo = null;
+let txtSyncServiceWork = Promise.resolve();
+let clearingData = false;
 function getTxtSyncProgressFile() {
   return path.join(app.getPath("userData"), "txt-sync-progress.json");
 }
@@ -96,6 +101,23 @@ function buildTxtSyncServiceInfo(port, external = false) {
     localUrl: `http://127.0.0.1:${port}`,
     external,
   };
+}
+function withTxtSyncService(work) {
+  const task = txtSyncServiceWork.then(work);
+  txtSyncServiceWork = task.catch(() => undefined);
+  return task;
+}
+async function stopTxtSyncHosting() {
+  const previous = txtSyncServiceInfo;
+  txtSyncServiceInfo = null;
+  if (txtSyncCore.getTxtSyncProfileSource() === "local") txtSyncCore.invalidateTxtTasks();
+  try {
+    if (txtSyncServer) await txtSyncServer.stop();
+    txtSyncServer = null;
+  } catch (error) {
+    txtSyncServiceInfo = previous;
+    throw error;
+  }
 }
 const { runPowerShellScript } = require("./src/utils/main/powershell-util");
 const {
@@ -207,9 +229,9 @@ let dictWindow;
 let transWindow;
 let linkWindow;
 let mainView;
-//multi tab
-// let mainViewList = []
-let readerWindowReadyToClose = false;
+const readerWindowCloses = new Map();
+const readerTabCloses = new Map();
+let readerQuitPending = false;
 // 透明窗口的 isFullScreen() 在 Windows 上始终返回 false，无法用来判断是否全屏
 let readerWindowIsFullScreen = false;
 // 阅读器窗口（以及“在主窗口打开图书”时的 WebContentsView）只允许在应用
@@ -341,6 +363,37 @@ const isAppNavigationUrl = (url) => {
   }
 };
 
+const appPageUrl = isDev
+  ? "http://127.0.0.1:3000/"
+  : pathToFileURL(path.join(__dirname, "build", "index.html")).href;
+const isTxtSyncAppPage = (url) => typeof url === "string" && url.split("#")[0] === appPageUrl;
+const isManagerContents = (contents) =>
+  Boolean(mainWin && !mainWin.isDestroyed() && contents === mainWin.webContents);
+const txtSyncOwner = createTxtSyncOwner({
+  core: txtSyncCore,
+  store,
+  fetch: (url, options) => session.defaultSession.fetch(url, {
+    ...options,
+    credentials: "omit",
+    redirect: "error",
+  }),
+  isManager: isManagerContents,
+  isAppPage: isTxtSyncAppPage,
+  localServiceInfo: () => txtSyncServiceInfo,
+});
+ipcMain.on("txt-progress-command-sync", (event, command) => {
+  try {
+    if (clearingData || isQuitting) throw new Error("TXT progress is unavailable");
+    event.returnValue = { ok: true, value: txtSyncOwner.syncCommand(event, command) };
+  } catch (error) {
+    event.returnValue = { ok: false, message: error.message };
+  }
+});
+ipcMain.handle("txt-progress-command", (event, command) => {
+  if (clearingData || isQuitting) throw new Error("TXT progress is unavailable");
+  return txtSyncOwner.asyncCommand(event, command);
+});
+
 // App windows carrying preload.js expose electronAPI, so they must never
 // navigate to an untrusted origin: the preload would re-run and re-expose the
 // fs bridge on the attacker page.
@@ -358,6 +411,80 @@ const hardenAppContents = (contents) => {
   };
   contents.on("will-navigate", blockExternalNavigation);
   contents.on("will-redirect", blockExternalNavigation);
+};
+
+const readerCloseChannels = ["before-reader-close", "reader-close-ready"];
+const tabCloseChannels = ["before-tab-close", "tab-close-ready"];
+const CLOSE_FLUSH_TIMEOUT_MS = 3000;
+const pendingCloseFlushes = new WeakMap();
+const contentsUnavailable = (contents) =>
+  contents.isDestroyed() || contents.isCrashed();
+const isAppTopFrame = (event) => {
+  const frame = event.senderFrame;
+  return (
+    frame &&
+    !contentsUnavailable(event.sender) &&
+    frame === event.sender.mainFrame &&
+    isAppNavigationUrl(frame.url)
+  );
+};
+const isTxtSyncManager = (event) =>
+  isManagerContents(event.sender) && isAppTopFrame(event) && isTxtSyncAppPage(event.senderFrame.url);
+
+for (const [, readyChannel] of [readerCloseChannels, tabCloseChannels]) {
+  ipcMain.on(readyChannel, (event, reply) => {
+    const attempt = pendingCloseFlushes.get(event.sender);
+    if (
+      !attempt ||
+      attempt.readyChannel !== readyChannel ||
+      reply?.nonce !== attempt.nonce ||
+      typeof reply.ok !== "boolean" ||
+      event.senderFrame !== attempt.frame ||
+      !isAppTopFrame(event)
+    ) {
+      return;
+    }
+    if (!reply.ok) {
+      log.warn(`${readyChannel}: local flush failed; close canceled`);
+    }
+    attempt.finish(reply.ok ? "saved" : "canceled");
+  });
+}
+
+const requestCloseFlush = (contents, [beforeChannel, readyChannel]) => {
+  if (contentsUnavailable(contents)) return Promise.resolve("unavailable");
+  const frame = contents.mainFrame;
+  if (!isAppNavigationUrl(frame?.url)) return Promise.resolve("canceled");
+
+  return new Promise((resolve) => {
+    const nonce = nodeCrypto.randomUUID();
+    const finish = (result) => {
+      if (pendingCloseFlushes.get(contents)?.nonce !== nonce) return;
+      pendingCloseFlushes.delete(contents);
+      clearTimeout(timeout);
+      contents.removeListener("destroyed", onGone);
+      contents.removeListener("render-process-gone", onGone);
+      contents.removeListener("did-start-navigation", onNavigation);
+      resolve(result);
+    };
+    const onGone = () => finish("unavailable");
+    const onNavigation = ({ isMainFrame }) => {
+      if (isMainFrame) finish("canceled");
+    };
+    const timeout = setTimeout(() => {
+      log.warn(`${readyChannel}: local flush timed out; close canceled`);
+      finish("canceled");
+    }, CLOSE_FLUSH_TIMEOUT_MS);
+    pendingCloseFlushes.set(contents, { readyChannel, nonce, frame, finish });
+    contents.once("destroyed", onGone);
+    contents.once("render-process-gone", onGone);
+    contents.on("did-start-navigation", onNavigation);
+    try {
+      frame.send(beforeChannel, { nonce });
+    } catch {
+      finish(contentsUnavailable(contents) ? "unavailable" : "canceled");
+    }
+  });
 };
 
 const singleInstance = app.requestSingleInstanceLock();
@@ -469,9 +596,9 @@ const getReaderWindowChromeOptions = (isMergeWord) => {
   }
   return { frame: false };
 };
-const bindReaderWindowState = (win) => {
+const bindReaderWindowState = (win, isMergeWord) => {
   // 记录创建时的边框形态，渲染进程据此决定是否内置最小化/最大化/关闭按钮
-  const chromeOptions = getReaderWindowChromeOptions(store.get("isMergeWord"));
+  const chromeOptions = getReaderWindowChromeOptions(isMergeWord);
   win.hasSystemTitleBar = chromeOptions.frame;
   const sendState = (isFullScreen) => {
     if (!win || win.isDestroyed()) return;
@@ -486,6 +613,156 @@ const bindReaderWindowState = (win) => {
   win.on("enter-full-screen", () => sendState(true));
   win.on("leave-full-screen", () => sendState(false));
 };
+
+const notifyReadingFinished = (win) => {
+  if (win && !win.isDestroyed() && !win.webContents.isDestroyed()) {
+    win.webContents.send("reading-finished", {});
+  }
+};
+
+const saveReaderWindowBounds = (win) => {
+  const bounds = win.getBounds();
+  if (bounds.width <= 300 || bounds.height <= 100) return;
+  const currentDisplay = screen.getDisplayMatching(bounds);
+  const primaryDisplay = screen.getPrimaryDisplay();
+  const maximizedOnPrimary = win.isMaximized() && currentDisplay.id === primaryDisplay.id;
+  try {
+    store.set({
+      windowWidth: bounds.width,
+      windowHeight: bounds.height,
+      windowX: maximizedOnPrimary ? 0 : bounds.x,
+      windowY: maximizedOnPrimary ? 0 : Math.max(0, bounds.y),
+      windowDisplayScale: currentDisplay.scaleFactor / primaryDisplay.scaleFactor,
+    });
+  } catch (error) {
+    log.warn("Could not save reader window bounds", error);
+  }
+};
+
+const bindReaderWindowLifecycle = (win, isMergeWord, isPreventSleep) => {
+  const contents = win.webContents;
+  hardenAppContents(contents);
+  bindReaderWindowState(win, isMergeWord);
+  if (store.get("isAlwaysOnTop") === "yes") win.setAlwaysOnTop(true);
+  contents.on("console-message", (_event, level, message) => {
+    const lvl = { 0: "info", 1: "info", 2: "warn", 3: "error" }[level] || "info";
+    log[lvl](`[Renderer] ${message}`);
+  });
+  const powerSaveId =
+    isPreventSleep === "yes" ? powerSaveBlocker.start("prevent-display-sleep") : undefined;
+
+  let closing;
+  let allowNativeClose = false;
+  const close = (prepareReplacement) => {
+    if (closing) return closing;
+    closing = (async () => {
+      const result = await requestCloseFlush(contents, readerCloseChannels);
+      if (win.isDestroyed()) return true;
+      if (result === "canceled") return false;
+      saveReaderWindowBounds(win);
+      const forceClose = result === "unavailable" || contentsUnavailable(contents);
+      if (!forceClose && !readerQuitPending && !isQuitting) prepareReplacement?.();
+
+      return new Promise((resolve, reject) => {
+        const cleanup = () => {
+          win.removeListener("closed", onClosed);
+          contents.removeListener("will-prevent-unload", onVeto);
+          contents.removeListener("render-process-gone", onGone);
+        };
+        const onClosed = () => {
+          cleanup();
+          resolve(true);
+        };
+        const onVeto = () => {
+          cleanup();
+          resolve(false);
+        };
+        const runNativeClose = (destroy) => {
+          try {
+            if (destroy) win.destroy();
+            else win.close();
+          } catch (error) {
+            cleanup();
+            reject(error);
+          }
+        };
+        const onGone = () => runNativeClose(true);
+        win.once("closed", onClosed);
+        if (!forceClose) {
+          contents.once("will-prevent-unload", onVeto);
+          contents.once("render-process-gone", onGone);
+        }
+        allowNativeClose = true;
+        runNativeClose(forceClose);
+      });
+    })()
+      .catch((error) => {
+        log.warn("Could not close reader window", error);
+        return win.isDestroyed();
+      })
+      .finally(() => {
+        allowNativeClose = false;
+        closing = undefined;
+      });
+    return closing;
+  };
+
+  readerWindowCloses.set(contents, { close, isMergeWord, isPreventSleep });
+  win.on("close", (event) => {
+    if (allowNativeClose) return;
+    event.preventDefault();
+    void close();
+  });
+  win.once("closed", () => {
+    readerWindowCloses.delete(contents);
+    readerWindowList = readerWindowList.filter((other) => other !== win);
+    if (readerWindow === win) {
+      readerWindow = null;
+      readerWindowIsFullScreen = false;
+    }
+    if (powerSaveId !== undefined) powerSaveBlocker.stop(powerSaveId);
+    notifyReadingFinished(mainWin);
+    clearDiscordActivity();
+  });
+};
+
+const getReaderWindowClose = (event) =>
+  isAppTopFrame(event) ? readerWindowCloses.get(event.sender) : undefined;
+
+const bindReaderTabClose = (owner, view) => {
+  const contents = view.webContents;
+  const destroyed = new Promise((resolve) => {
+    contents.once("destroyed", () => {
+      readerTabCloses.delete(contents);
+      if (mainView === view) {
+        mainView = null;
+        clearDiscordActivity();
+      }
+      if (!owner.isDestroyed()) owner.contentView.removeChildView(view);
+      notifyReadingFinished(owner);
+      resolve(true);
+    });
+  });
+  let closing;
+  const close = () => {
+    if (closing) return closing;
+    closing = (async () => {
+      const result = await requestCloseFlush(contents, tabCloseChannels);
+      if (contents.isDestroyed()) return true;
+      if (result === "canceled") return false;
+      contents.close({ waitForBeforeUnload: false });
+      return destroyed;
+    })().catch((error) => {
+      log.warn("Could not close reader tab", error);
+      return contents.isDestroyed();
+    }).finally(() => {
+      closing = undefined;
+    });
+    return closing;
+  };
+  readerTabCloses.set(contents, { owner, close });
+};
+
 if (os.platform() === "linux") {
   options = Object.assign({}, options, {
     icon: path.join(__dirname, "./build/assets/icon.png"),
@@ -718,7 +995,6 @@ const createTray = () => {
     {
       label: "Quit",
       click: () => {
-        isQuitting = true;
         app.quit();
       },
     },
@@ -743,7 +1019,8 @@ const createMainWin = () => {
     delete options.x;
     delete options.y;
   }
-  mainWin = new BrowserWindow({ ...options, show: false });
+  const win = new BrowserWindow({ ...options, show: false });
+  mainWin = win;
   hardenAppContents(mainWin.webContents);
   mainWin.once("ready-to-show", () => {
     if (mainWin && !mainWin.isDestroyed()) {
@@ -761,10 +1038,7 @@ const createMainWin = () => {
     Menu.setApplicationMenu(null);
   }
 
-  const urlLocation = isDev
-    ? "http://127.0.0.1:3000"
-    : `file://${path.join(__dirname, "./build/index.html")}`;
-  mainWin.loadURL(urlLocation);
+  mainWin.loadURL(appPageUrl);
   // 加载期间被抑制的 open-file-request 通知，在资源加载结束后补发
   mainWin.webContents.on("did-stop-loading", () => {
     if (openFilesNotifyPending) notifyOpenFiles();
@@ -778,31 +1052,44 @@ const createMainWin = () => {
       setTimeout(() => handleCallback(link), 1500);
     }
   });
-  mainWin.on("close", (event) => {
+  let closingTabs = false;
+  win.on("close", (event) => {
     if (!isQuitting && store.get("isMinimizeToTray") === "yes") {
       event.preventDefault();
-      mainWin.hide();
+      win.hide();
       if (!tray) {
         createTray();
       }
       return;
     }
-    if (mainWin && !mainWin.isDestroyed()) {
-      let bounds = mainWin.getBounds();
-      const currentDisplay = screen.getDisplayMatching(bounds);
-      const primaryDisplay = screen.getPrimaryDisplay();
-      if (bounds.width > 300 && bounds.height > 100) {
-        store.set({
-          mainWinWidth: bounds.width,
-          mainWinHeight: bounds.height,
-          mainWinX: mainWin.isMaximized() ? 0 : bounds.x,
-          mainWinY: mainWin.isMaximized() ? 0 : bounds.y,
-          mainWinDisplayScale:
-            currentDisplay.scaleFactor / primaryDisplay.scaleFactor,
+    const tabs = [...readerTabCloses.values()].filter(({ owner }) => owner === win);
+    if (tabs.length) {
+      event.preventDefault();
+      if (!closingTabs) {
+        closingTabs = true;
+        void Promise.all(tabs.map(({ close }) => close())).then((results) => {
+          closingTabs = false;
+          if (results.every(Boolean) && !win.isDestroyed()) win.close();
         });
       }
+      return;
     }
-    mainWin = null;
+    const bounds = win.getBounds();
+    const currentDisplay = screen.getDisplayMatching(bounds);
+    const primaryDisplay = screen.getPrimaryDisplay();
+    if (bounds.width > 300 && bounds.height > 100) {
+      store.set({
+        mainWinWidth: bounds.width,
+        mainWinHeight: bounds.height,
+        mainWinX: win.isMaximized() ? 0 : bounds.x,
+        mainWinY: win.isMaximized() ? 0 : bounds.y,
+        mainWinDisplayScale:
+          currentDisplay.scaleFactor / primaryDisplay.scaleFactor,
+      });
+    }
+  });
+  win.once("closed", () => {
+    if (mainWin === win) mainWin = null;
   });
   const syncMainViewBounds = () => {
     if (mainView) {
@@ -1136,6 +1423,7 @@ const createMainWin = () => {
     });
   });
   ipcMain.handle("open-book", (event, config) => {
+    if (readerQuitPending || isQuitting) return;
     let { url, isMergeWord, isAutoFullscreen, isAutoMaximize, isPreventSleep } =
       config;
     store.set({
@@ -1145,37 +1433,13 @@ const createMainWin = () => {
       isAutoMaximize: isAutoMaximize || "no",
       isPreventSleep: isPreventSleep || "no",
     });
-    let id;
-    if (isPreventSleep === "yes") {
-      id = powerSaveBlocker.start("prevent-display-sleep");
-      console.info(powerSaveBlocker.isStarted(id));
-    }
-    if (readerWindow) {
-      readerWindowList.push(readerWindow);
-    }
-    readerWindowIsFullScreen = false;
+    let win;
     if (isAutoFullscreen === "yes" || isAutoMaximize === "yes") {
-      readerWindow = new BrowserWindow({
+      win = new BrowserWindow({
         ...options,
         ...getReaderWindowChromeOptions(isMergeWord),
         backgroundColor: isMergeWord ? undefined : getAppBackgroundColor(),
       });
-      readerFileAccess.register(readerWindow.webContents, config, event.sender);
-      readerWindow.webContents.on(
-        "console-message",
-        (_event, level, message) => {
-          const lvl =
-            { 0: "info", 1: "info", 2: "warn", 3: "error" }[level] || "info";
-          log[lvl](`[Renderer] ${message}`);
-        }
-      );
-      readerWindow.loadURL(url);
-      if (isAutoFullscreen === "yes") {
-        readerWindow.setFullScreen(true);
-        readerWindowIsFullScreen = true;
-      } else if (isAutoMaximize === "yes") {
-        readerWindow.maximize();
-      }
     } else {
       const scaleRatio = store.get("windowDisplayScale") || 1;
       const isWindowVisible = isWindowPartiallyVisible({
@@ -1184,7 +1448,7 @@ const createMainWin = () => {
         width: parseInt(store.get("windowWidth") || 1050) / scaleRatio,
         height: parseInt(store.get("windowHeight") || 660) / scaleRatio,
       });
-      readerWindow = new BrowserWindow({
+      win = new BrowserWindow({
         ...options,
         width: parseInt(store.get("windowWidth") || 1050) / scaleRatio,
         height: parseInt(store.get("windowHeight") || 660) / scaleRatio,
@@ -1195,76 +1459,20 @@ const createMainWin = () => {
         transparent: isMergeWord === "yes" ? true : false,
         backgroundColor: isMergeWord ? undefined : getAppBackgroundColor(),
       });
-      readerFileAccess.register(readerWindow.webContents, config, event.sender);
-      readerWindow.webContents.on(
-        "console-message",
-        (_event, level, message) => {
-          const lvl =
-            { 0: "info", 1: "info", 2: "warn", 3: "error" }[level] || "info";
-          log[lvl](`[Renderer] ${message}`);
-        }
-      );
-      readerWindow.loadURL(url);
-      // readerWindow.webContents.openDevTools();
     }
-    hardenAppContents(readerWindow.webContents);
-    bindReaderWindowState(readerWindow);
-    if (store.get("isAlwaysOnTop") === "yes") {
-      readerWindow.setAlwaysOnTop(true);
+    if (readerWindow && !readerWindow.isDestroyed()) readerWindowList.push(readerWindow);
+    readerWindow = win;
+    readerWindowIsFullScreen = false;
+    readerFileAccess.register(win.webContents, config, event.sender);
+    if (isTxtSyncManager(event)) txtSyncOwner.registerReader(win.webContents, config, event.sender);
+    bindReaderWindowLifecycle(win, isMergeWord, isPreventSleep);
+    win.loadURL(url);
+    if (isAutoFullscreen === "yes") {
+      win.setFullScreen(true);
+      readerWindowIsFullScreen = true;
+    } else if (isAutoMaximize === "yes") {
+      win.maximize();
     }
-    readerWindowReadyToClose = false;
-    readerWindow.on("close", (event) => {
-      // --- Step 1: ask renderer to flush reading-time data first ---
-      if (
-        !readerWindowReadyToClose &&
-        readerWindow &&
-        !readerWindow.isDestroyed()
-      ) {
-        event.preventDefault();
-        readerWindow.webContents.send("before-reader-close");
-        return;
-      }
-      // --- Step 2: actual close logic (reached after renderer replied) ---
-      if (readerWindow && !readerWindow.isDestroyed()) {
-        let bounds = readerWindow.getBounds();
-        const currentDisplay = screen.getDisplayMatching(bounds);
-        const primaryDisplay = screen.getPrimaryDisplay();
-        if (bounds.width > 300 && bounds.height > 100) {
-          store.set({
-            windowWidth: bounds.width,
-            windowHeight: bounds.height,
-            windowX:
-              readerWindow.isMaximized() &&
-              currentDisplay.id === primaryDisplay.id
-                ? 0
-                : bounds.x,
-            windowY:
-              readerWindow.isMaximized() &&
-              currentDisplay.id === primaryDisplay.id
-                ? 0
-                : bounds.y < 0
-                  ? 0
-                  : bounds.y,
-            windowDisplayScale:
-              currentDisplay.scaleFactor / primaryDisplay.scaleFactor,
-          });
-        }
-      }
-      if (isPreventSleep && !readerWindow.isDestroyed()) {
-        id && powerSaveBlocker.stop(id);
-      }
-      if (mainWin && !mainWin.isDestroyed()) {
-        mainWin.webContents.send("reading-finished", {});
-      }
-      clearDiscordActivity();
-    });
-    // Renderer finished flushing reading-time data — proceed with actual close
-    ipcMain.once("reader-close-ready", () => {
-      if (readerWindow && !readerWindow.isDestroyed()) {
-        readerWindowReadyToClose = true;
-        readerWindow.close();
-      }
-    });
 
     event.returnValue = "success";
   });
@@ -2202,58 +2410,52 @@ const createMainWin = () => {
       hasSystemTitleBar: !!win && !!win.hasSystemTitleBar,
     };
   });
-  ipcMain.handle("reader-window-close", (event) => {
-    const win = getReaderWindowFromEvent(event);
-    if (!win) return false;
-    win.close();
-    return true;
-  });
+  ipcMain.handle("reader-window-close", (event) =>
+    getReaderWindowClose(event)?.close() ?? false
+  );
   ipcMain.handle("open-console", (event, arg) => {
     mainWin.webContents.openDevTools();
     event.returnvalue = true;
   });
-  ipcMain.handle("txt-sync-service-start", async () => {
-    if (txtSyncServer) {
-      return buildTxtSyncServiceInfo(FIXED_TXT_SYNC_PORT, false);
-    }
-    if (await probeTxtSyncHealth(FIXED_TXT_SYNC_PORT)) {
-      return buildTxtSyncServiceInfo(FIXED_TXT_SYNC_PORT, true);
-    }
-    const progressFile = getTxtSyncProgressFile();
-    const server = createTxtSyncServer({
-      port: FIXED_TXT_SYNC_PORT,
-      host: "0.0.0.0",
-      token: FIXED_TXT_SYNC_TOKEN,
-      filePath: progressFile,
-      deviceId: "windows",
-    });
-    try {
-      const info = await server.start();
-      txtSyncServer = server;
-      return buildTxtSyncServiceInfo(info.port, false);
-    } catch (error) {
-      if (error && error.code === "EADDRINUSE") {
-        if (await probeTxtSyncHealth(FIXED_TXT_SYNC_PORT)) {
-          return buildTxtSyncServiceInfo(FIXED_TXT_SYNC_PORT, true);
-        }
-        throw new Error(
-          "Port 8787 is already in use by another program"
-        );
+  ipcMain.handle("txt-sync-service-start", (event) => {
+    if (!isTxtSyncManager(event)) throw new Error("Only the manager can host TXT progress");
+    return withTxtSyncService(async () => {
+      if (clearingData || isQuitting) throw new Error("TXT progress is unavailable");
+      if (txtSyncServer) {
+        return (txtSyncServiceInfo = buildTxtSyncServiceInfo(FIXED_TXT_SYNC_PORT));
       }
-      throw error;
-    }
+      if (await probeTxtSyncHealth(FIXED_TXT_SYNC_PORT)) {
+        return (txtSyncServiceInfo = buildTxtSyncServiceInfo(FIXED_TXT_SYNC_PORT, true));
+      }
+      const server = createTxtSyncServer({
+        port: FIXED_TXT_SYNC_PORT,
+        host: "0.0.0.0",
+        token: FIXED_TXT_SYNC_TOKEN,
+        filePath: getTxtSyncProgressFile(),
+        deviceId: "windows",
+      });
+      try {
+        const info = await server.start();
+        txtSyncServer = server;
+        return (txtSyncServiceInfo = buildTxtSyncServiceInfo(info.port));
+      } catch (error) {
+        if (error?.code === "EADDRINUSE") {
+          if (await probeTxtSyncHealth(FIXED_TXT_SYNC_PORT)) {
+            return (txtSyncServiceInfo = buildTxtSyncServiceInfo(FIXED_TXT_SYNC_PORT, true));
+          }
+          throw new Error("Port 8787 is already in use by another program");
+        }
+        throw error;
+      }
+    });
   });
-  ipcMain.handle("txt-sync-service-stop", async () => {
-    if (txtSyncServer) {
-      await txtSyncServer.stop();
-      txtSyncServer = null;
-    }
-    return true;
+  ipcMain.handle("txt-sync-service-stop", (event) => {
+    if (!isTxtSyncManager(event)) throw new Error("Only the manager can stop TXT progress hosting");
+    return withTxtSyncService(stopTxtSyncHosting).then(() => true);
   });
-  ipcMain.handle("txt-sync-service-status", () => {
-    if (!txtSyncServer) return null;
-    return buildTxtSyncServiceInfo(FIXED_TXT_SYNC_PORT, false);
-  });
+  ipcMain.handle("txt-sync-service-status", (event) =>
+    isTxtSyncManager(event) ? txtSyncServiceInfo : null
+  );
   ipcMain.handle("lan-transfer-start", async (_event, config) => {
     const books = Array.isArray(config?.books) ? config.books : [];
     if (!books.length || books.length > 200) {
@@ -2369,29 +2571,28 @@ const createMainWin = () => {
       mainWin.webContents.send("chat-message", msg);
     }
   });
-  ipcMain.handle("clear-all-data", async (event, config) => {
+  ipcMain.handle("clear-all-data", async (event) => {
+    if (!isTxtSyncManager(event) || clearingData) throw new Error("Cannot clear application data");
+    clearingData = true;
+    txtSyncOwner.stop();
     try {
-      if (fs.existsSync(path.join(dirPath, "tts"))) {
-        await fsExtra.remove(path.join(dirPath, "tts"));
-        await fsExtra.mkdir(path.join(dirPath, "tts"));
+      try {
+        if (fs.existsSync(path.join(dirPath, "tts"))) {
+          await fsExtra.remove(path.join(dirPath, "tts"));
+          await fsExtra.mkdir(path.join(dirPath, "tts"));
+        }
+        ttsCacheUtil.resetTTSAudioIndex(dirPath);
+      } catch (error) {
+        console.error(error);
       }
-      ttsCacheUtil.resetTTSAudioIndex(dirPath);
-    } catch (error) {
-      console.error(error);
-    }
-    // The hosted progress store belongs to the library being destroyed, and
-    // Windows only lets it go once the server has released its handle.
-    try {
-      if (txtSyncServer) {
-        await txtSyncServer.stop();
-        txtSyncServer = null;
-      }
+      await withTxtSyncService(stopTxtSyncHosting);
       const progressFile = getTxtSyncProgressFile();
       if (fs.existsSync(progressFile)) fs.unlinkSync(progressFile);
-    } catch (error) {
-      console.error(error);
+      store.clear();
+      txtSyncOwner.reset();
+    } finally {
+      clearingData = false;
     }
-    store.clear();
   });
   ipcMain.handle("clear-data-targets", async (event, config) => {
     const storagePath =
@@ -2405,20 +2606,23 @@ const createMainWin = () => {
     };
   });
   ipcMain.handle("new-tab", (event, config) => {
-    if (mainWin) {
-      mainView = new WebContentsView(options);
-      readerFileAccess.register(mainView.webContents, config, event.sender);
-      hardenAppContents(mainView.webContents);
-      mainWin.contentView.addChildView(mainView);
-      let { width, height } = mainWin.getContentBounds();
-      mainView.setBounds({ x: 0, y: 0, width: width, height: height });
-      mainView.webContents.loadURL(config.url);
-      mainView.webContents.on("console-message", (_event, level, message) => {
-        const lvl =
-          { 0: "info", 1: "info", 2: "warn", 3: "error" }[level] || "info";
-        log[lvl](`[Renderer] ${message}`);
-      });
-    }
+    const owner = mainWin;
+    if (!owner || owner.isDestroyed() || readerQuitPending || isQuitting) return;
+    const view = new WebContentsView(options);
+    mainView = view;
+    readerFileAccess.register(view.webContents, config, event.sender);
+    if (isTxtSyncManager(event)) txtSyncOwner.registerReader(view.webContents, config, event.sender);
+    hardenAppContents(view.webContents);
+    owner.contentView.addChildView(view);
+    const { width, height } = owner.getContentBounds();
+    view.setBounds({ x: 0, y: 0, width, height });
+    bindReaderTabClose(owner, view);
+    view.webContents.loadURL(config.url);
+    view.webContents.on("console-message", (_event, level, message) => {
+      const lvl =
+        { 0: "info", 1: "info", 2: "warn", 3: "error" }[level] || "info";
+      log[lvl](`[Renderer] ${message}`);
+    });
   });
   ipcMain.handle("reload-tab", (event, config) => {
     if (mainWin && mainView) {
@@ -2431,34 +2635,9 @@ const createMainWin = () => {
       mainView.setBounds({ x: 0, y: 0, width: width, height: height });
     }
   });
-  ipcMain.handle("exit-tab", (event, message) => {
-    return new Promise((resolve) => {
-      const doRemoveTab = () => {
-        if (mainWin && mainView) {
-          mainWin.webContents.send("reading-finished", {});
-          mainWin.contentView.removeChildView(mainView);
-        }
-        clearDiscordActivity();
-        resolve(undefined);
-      };
-
-      // Ask the tab renderer to flush reading-time data first, then close
-      if (mainView && !mainView.webContents.isDestroyed()) {
-        const timeoutId = setTimeout(() => {
-          // Fallback: if renderer doesn't reply within 3s, close anyway
-          ipcMain.removeListener("tab-close-ready", onTabCloseReady);
-          doRemoveTab();
-        }, 3000);
-        const onTabCloseReady = () => {
-          clearTimeout(timeoutId);
-          doRemoveTab();
-        };
-        ipcMain.once("tab-close-ready", onTabCloseReady);
-        mainView.webContents.send("before-tab-close");
-      } else {
-        doRemoveTab();
-      }
-    });
+  ipcMain.handle("exit-tab", (event) => {
+    if (!isAppTopFrame(event)) return false;
+    return readerTabCloses.get(event.sender)?.close() ?? false;
   });
   ipcMain.handle("enter-tab-fullscreen", () => {
     if (mainWin && mainView) {
@@ -2490,11 +2669,9 @@ const createMainWin = () => {
       console.info("exit full");
     }
   });
-  ipcMain.handle("exit-reader", () => {
-    if (readerWindow && !readerWindow.isDestroyed()) {
-      readerWindow.close();
-    }
-  });
+  ipcMain.handle("exit-reader", (event) =>
+    getReaderWindowClose(event)?.close() ?? false
+  );
   ipcMain.handle("open-url", async (event, config) => {
     if (config.type === "dict") {
       if (!dictWindow || dictWindow.isDestroyed()) {
@@ -2518,108 +2695,49 @@ const createMainWin = () => {
 
     event.returnvalue = true;
   });
-  ipcMain.handle("switch-moyu", (event, arg) => {
-    let id;
-    if (store.get("isPreventSleep") === "yes") {
-      id = powerSaveBlocker.start("prevent-display-sleep");
-      console.info(powerSaveBlocker.isStarted(id));
-    }
-    if (readerWindow && !readerWindow.isDestroyed()) {
-      const previousReaderContents = readerWindow.webContents;
-      readerWindowReadyToClose = true;
-      readerWindow.close();
-      const currentIsMergeWord = store.get("isMergeWord") === "yes";
-      const nextIsMergeWord = currentIsMergeWord ? "no" : "yes";
+  ipcMain.handle("switch-moyu", async (event) => {
+    const previous = getReaderWindowClose(event);
+    if (!previous || readerQuitPending || isQuitting) return false;
+    const previousContents = event.sender;
+    const url = previousContents.getURL();
+    const nextIsMergeWord = previous.isMergeWord === "yes" ? "no" : "yes";
+    let next;
+    const closed = await previous.close(() => {
       const scaleRatio = store.get("windowDisplayScale") || 1;
-      Object.assign(options, {
+      next = new BrowserWindow({
+        ...options,
+        show: false,
         width: parseInt(store.get("windowWidth") || 1050) / scaleRatio,
         height: parseInt(store.get("windowHeight") || 660) / scaleRatio,
         x: parseInt(store.get("windowX")),
         y: parseInt(store.get("windowY")),
         ...getReaderWindowChromeOptions(nextIsMergeWord),
-        hasShadow: nextIsMergeWord === "yes" ? false : true,
-        transparent: nextIsMergeWord === "yes" ? true : false,
+        hasShadow: nextIsMergeWord !== "yes",
+        transparent: nextIsMergeWord === "yes",
         backgroundColor:
           nextIsMergeWord === "yes" ? undefined : getAppBackgroundColor(),
       });
-
-      store.set("isMergeWord", nextIsMergeWord);
-      if (readerWindow) {
-        readerWindowList.push(readerWindow);
-      }
-      readerWindow = new BrowserWindow(options);
-      readerWindowIsFullScreen = false;
-      readerFileAccess.copyRoots(
-        previousReaderContents,
-        readerWindow.webContents
-      );
-      hardenAppContents(readerWindow.webContents);
-      bindReaderWindowState(readerWindow);
-      if (store.get("isAlwaysOnTop") === "yes") {
-        readerWindow.setAlwaysOnTop(true);
-      }
-      readerWindow.webContents.on(
-        "console-message",
-        (_event, level, message) => {
-          const lvl =
-            { 0: "info", 1: "info", 2: "warn", 3: "error" }[level] || "info";
-          log[lvl](`[Renderer] ${message}`);
-        }
-      );
-      readerWindow.loadURL(store.get("url"));
-      readerWindowReadyToClose = false;
-      readerWindow.on("close", (event) => {
-        // --- Step 1: ask renderer to flush reading-time data first ---
-        if (
-          !readerWindowReadyToClose &&
-          readerWindow &&
-          !readerWindow.isDestroyed()
-        ) {
-          event.preventDefault();
-          readerWindow.webContents.send("before-reader-close");
-          return;
-        }
-        // --- Step 2: actual close logic (reached after renderer replied) ---
-        if (!readerWindow.isDestroyed()) {
-          let bounds = readerWindow.getBounds();
-          const currentDisplay = screen.getDisplayMatching(bounds);
-          const primaryDisplay = screen.getPrimaryDisplay();
-          if (bounds.width > 300 && bounds.height > 100) {
-            store.set({
-              windowWidth: bounds.width,
-              windowHeight: bounds.height,
-              windowX:
-                readerWindow.isMaximized() &&
-                currentDisplay.id === primaryDisplay.id
-                  ? 0
-                  : bounds.x,
-              windowY:
-                readerWindow.isMaximized() &&
-                currentDisplay.id === primaryDisplay.id
-                  ? 0
-                  : bounds.y < 0
-                    ? 0
-                    : bounds.y,
-            });
-          }
-        }
-        if (store.get("isPreventSleep") && !readerWindow.isDestroyed()) {
-          id && powerSaveBlocker.stop(id);
-        }
-        if (mainWin && !mainWin.isDestroyed()) {
-          mainWin.webContents.send("reading-finished", {});
-        }
-        clearDiscordActivity();
-      });
-      // Renderer finished flushing reading-time data — proceed with actual close
-      ipcMain.once("reader-close-ready", () => {
-        if (readerWindow && !readerWindow.isDestroyed()) {
-          readerWindowReadyToClose = true;
-          readerWindow.close();
-        }
-      });
+      // The old contents still own their scopes here. Do not load the replacement yet.
+      const nextContents = next.webContents;
+      readerFileAccess.copyRoots(previousContents, nextContents);
+      txtSyncOwner.copyReader(previousContents, nextContents);
+    });
+    if (!closed || !next || next.isDestroyed() || readerQuitPending || isQuitting) {
+      if (next && !next.isDestroyed()) next.destroy();
+      return false;
     }
-    event.returnvalue = false;
+
+    store.set("isMergeWord", nextIsMergeWord);
+    if (readerWindow && !readerWindow.isDestroyed()) {
+      readerWindowList.push(next);
+    } else {
+      readerWindow = next;
+      readerWindowIsFullScreen = false;
+    }
+    bindReaderWindowLifecycle(next, nextIsMergeWord, previous.isPreventSleep);
+    next.loadURL(url);
+    next.show();
+    return true;
   });
   ipcMain.on("storage-location", (event, config) => {
     event.returnValue = path.join(dirPath, "data");
@@ -2720,12 +2838,25 @@ app.on("ready", async () => {
   applyNativeThemeSource(store.get("appSkin"));
   createMainWin();
 });
-app.on("before-quit", () => {
-  isQuitting = true;
-  if (txtSyncServer) {
-    txtSyncServer.stop().catch(() => undefined);
-    txtSyncServer = null;
+app.on("before-quit", (event) => {
+  if (readerQuitPending) {
+    event.preventDefault();
+    return;
   }
+  const readers = [...readerWindowCloses.values(), ...readerTabCloses.values()];
+  if (readers.length) {
+    // Electron cancels quit on a vetoed window close; resume only after the readers close.
+    event.preventDefault();
+    readerQuitPending = true;
+    void Promise.all(readers.map(({ close }) => close())).then((results) => {
+      readerQuitPending = false;
+      if (results.every(Boolean)) app.quit();
+    });
+    return;
+  }
+  isQuitting = true;
+  txtSyncOwner.stop();
+  void withTxtSyncService(stopTxtSyncHosting).catch(() => undefined);
   // 退出时中止还在进行的更新包下载，避免响应回调继续访问已销毁的主窗口
   if (downloadRequest) {
     downloadRequest.destroy();

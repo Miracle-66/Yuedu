@@ -1,4 +1,8 @@
-import { generateSyncRecord, getStorageLocation } from "../common";
+import {
+  applyTxtSyncPolicy,
+  generateSyncRecord,
+  getStorageLocation,
+} from "../common";
 import { getCloudConfig, upgradeConfig, upgradeStorage } from "./common";
 import localforage from "localforage";
 import SqlUtil from "./sqlUtil";
@@ -13,7 +17,7 @@ import { isElectron } from "react-device-detect";
 import JSZip from "jszip";
 import { LocalFileManager } from "./localFile";
 import CoverUtil from "./coverUtil";
-import { isDeviceLocalConfigKey } from "./deviceLocalConfig";
+import { isDeviceLocalConfigKey, portableConfig } from "./deviceLocalConfig";
 declare var window: any;
 
 const VALID_BOOK_FORMATS = new Set([
@@ -145,7 +149,7 @@ export const restoreFromBrowser = async (): Promise<
                 if (isDeviceLocalConfigKey(key)) {
                   continue;
                 }
-                ConfigService.setItem(key, config[key]);
+                ConfigService.setItem(key, portableConfig(key,config[key],ConfigService.getItem(key)));
               }
             } else if (entryName === "sync.json") {
               const text = await zip.file(fileName)!.async("string");
@@ -325,11 +329,12 @@ export const restoreFromSnapshot = async (fileName: string) => {
           if (isDeviceLocalConfigKey(key)) {
             continue;
           }
-          ConfigService.setItem(key, config[key]);
+          ConfigService.setItem(key, portableConfig(key,config[key],ConfigService.getItem(key)));
         }
       } catch (error) {
         console.error("restore config error:", error);
       }
+      applyTxtSyncPolicy();
     }
     await generateSyncRecord();
     return true;
@@ -417,7 +422,10 @@ export const restoreFromfilePath = async (filePath: string) => {
           if (isDeviceLocalConfigKey(key)) {
             continue;
           }
-          ConfigService.setItem(key, config[key]);
+          ConfigService.setItem(key, portableConfig(key,config[key],ConfigService.getItem(key)));
+          if (key === "deletedBooks") {
+            applyTxtSyncPolicy();
+          }
         }
       } else if (entryName === "sync.json") {
         const text = new TextDecoder().decode(file.buffer);

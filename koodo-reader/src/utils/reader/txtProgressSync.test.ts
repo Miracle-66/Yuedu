@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   acceptRemoteTxtBook,
   clearTxtSyncState,
+  checkTxtSyncAll,
   configureTxtSync,
   dropTxtSyncState,
   getTxtSyncState,
@@ -199,7 +200,8 @@ describe("txt progress sync queue", () => {
     const pulled = await pullTxtBook(bookKey);
     expect(pulled.status).toBe("remote");
     expect(pulled.record?.offset).toBe(300);
-    expect(getTxtSyncState(bookKey)?.localOffset).toBe(300);
+    expect(getTxtSyncState(bookKey)?.localOffset).toBe(100);
+    expect(acceptRemoteTxtBook(bookKey,pulled.record!)?.localOffset).toBe(300);
 
     remote = { ...(remote as Remote), offset: 400, revision: 3, mutationId: "phone2" };
     markLocalTxtProgress({ ...input, offset: 350 });
@@ -207,6 +209,8 @@ describe("txt progress sync queue", () => {
     expect(conflict.status).toBe("conflict");
     expect(conflict.record?.offset).toBe(400);
     expect(resolveTxtConflict(bookKey, "remote")?.offset).toBe(400);
+    expect(getTxtSyncState(bookKey)?.localOffset).toBe(350);
+    acceptRemoteTxtBook(bookKey,conflict.record!);
     expect(getTxtSyncState(bookKey)?.localOffset).toBe(400);
     expect(getTxtSyncState(bookKey)?.dirty).toBe(false);
   });
@@ -260,6 +264,46 @@ describe("txt progress sync queue", () => {
     expect(conflict.status).toBe("conflict");
   });
 
+  it('counts an unindexed book without uploading zero or including orphan records',async()=>{
+    markLocalTxtProgress(input);
+    expect(await checkTxtSyncAll(true,['new','new'])).toMatchObject({unindexed:1,checked:0,uploaded:0});
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+  it('does not reuse a revision on profile switch',async()=>{
+    markLocalTxtProgress(input); await syncTxtBook(bookKey);
+    markLocalTxtProgress({...input,offset:200});
+    configureTxtSync({baseUrl:'https://second.test',token:'second',deviceId:'pc'});
+    remote={...remote!,offset:950}; fetchMock.mockClear();
+    expect(await checkTxtSyncAll()).toMatchObject({checked:1,conflicts:1,uploaded:0,same:0});
+    expect(fetchMock).toHaveBeenCalledTimes(1); expect(remote.offset).toBe(950);
+  });
+  it('check is read only and stale tickets cannot be accepted',async()=>{
+    markLocalTxtProgress(input); await syncTxtBook(bookKey);
+    remote={...remote!,offset:800,revision:2}; const before=JSON.stringify([...storage]);
+    expect(await checkTxtSyncAll(false)).toMatchObject({remote:1,applied:0});
+    expect(JSON.stringify([...storage])).toBe(before);
+    const preview=await previewRemoteTxtBook(bookKey); expect(preview.status).toBe('remote');
+    markLocalTxtProgress({...input,offset:300});
+    expect(acceptRemoteTxtBook(bookKey,preview.record!)).toBeNull();
+  });
+  it.each(['disable','drop','pause','edition'])('stops after GET on %s',async action=>{
+    markLocalTxtProgress(input);const d=deferred();getGate=d.gate;
+    const task=syncTxtBook(bookKey);await d.started;
+    if(action==='disable')setTxtSyncGate(()=>false);
+    if(action==='drop')dropTxtSyncState(bookKey);
+    if(action==='pause')pauseTxtSyncQueue(true);
+    if(action==='edition')markLocalTxtProgress({...input,contentHash:'b'.repeat(64)});
+    d.release();const result=await task;setTxtSyncGate(null);pauseTxtSyncQueue(false);
+    expect(result.status).toBe('skipped');expect(fetchMock).toHaveBeenCalledTimes(1);
+    if(action==='drop') expect(getTxtSyncState(bookKey)).toBeNull();
+  });
+  it('ignores old PUT after edition replacement',async()=>{
+    markLocalTxtProgress(input);const d=deferred();putGate=d.gate;
+    const task=syncTxtBook(bookKey);await d.started;
+    markLocalTxtProgress({...input,contentHash:'b'.repeat(64)}); d.release();
+    expect((await task).status).toBe('skipped');expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(getTxtSyncState(bookKey)).toMatchObject({baseRevision:null,dirty:true});
+  });
   it("returns unconfigured without a server", async () => {
     clearTxtSyncState();
     storage.delete("yuedu.txtSync.config");

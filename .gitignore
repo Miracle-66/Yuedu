@@ -8,6 +8,10 @@ node_modules/
 build/
 dist/
 release/
+
+# 交付物、整理后的测试产物与证据
+/deliverables/
+/test-artifacts/
 .cxx/
 .externalNativeBuild/
 .kotlin/

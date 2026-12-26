@@ -1309,8 +1309,6 @@
   "Checked {{checked}} · same {{same}} · uploaded {{uploaded}} · applied {{applied}} · conflicts {{conflicts}} · skipped {{skipped}} · failed {{failed}}": "Checked {{checked}} · same {{same}} · uploaded {{uploaded}} · applied {{applied}} · conflicts {{conflicts}} · skipped {{skipped}} · failed {{failed}}",
   "Service is running. Your own progress service stays selected; use Take over to switch.": "Service is running. Your own progress service stays selected; use Take over to switch.",
   "Using the local service": "Using the local service",
-  "Cleaning writes a .cleaned.txt copy for {{count}} book(s); originals and library records stay untouched. {{excluded}} record(s) excluded.": "Cleaning writes a .cleaned.txt copy for {{count}} book(s); originals and library records stay untouched. {{excluded}} record(s) excluded.",
-  "Wrote {{written}} cleaned copy(ies), unchanged {{unchanged}}, failed {{failed}}": "Wrote {{written}} cleaned copy(ies), unchanged {{unchanged}}, failed {{failed}}",
   "Error occurred while selecting folder": "Error occurred while selecting folder",
   "Active service": "Active service",
   "This PC": "This PC",
@@ -1324,7 +1322,6 @@
   "Experimental. Serves TXT reading positions to phones on the same network on port 8787; starting it does not change which service this computer uses.": "Experimental. Serves TXT reading positions to phones on the same network on port 8787; starting it does not change which service this computer uses.",
   "Take over with this service": "Take over with this service",
   "Check remote": "Check remote",
-  "Apply editable regex rules to library TXT files to remove ads, watermarks and duplicate chapter titles. Each match is written to a separate .cleaned.txt copy; original files and library records are never modified. Books in the recycle bin and unreadable files are excluded.": "Apply editable regex rules to library TXT files to remove ads, watermarks and duplicate chapter titles. Each match is written to a separate .cleaned.txt copy; original files and library records are never modified. Books in the recycle bin and unreadable files are excluded.",
   "Switching libraries only changes which library folder this computer opens. Nothing is sent to your phone; use Migrate to move the current library to another folder.": "Switching libraries only changes which library folder this computer opens. Nothing is sent to your phone; use Migrate to move the current library to another folder.",
   "Calculate size": "Calculate size",
   "Delete book error": "Delete book error",
@@ -1354,5 +1351,8 @@
   "No progress service is turned on": "No progress service is turned on",
   "Check TXT progress now": "Check TXT progress now",
   "Turn off KOReader sync so TXT progress is only written by one service?": "Turn off KOReader sync so TXT progress is only written by one service?",
-  "Legacy protocol for the sync server. It is unavailable while TXT progress sync is on, because TXT books keep a single progress source.": "Legacy protocol for the sync server. It is unavailable while TXT progress sync is on, because TXT books keep a single progress source."
+  "Legacy protocol for the sync server. It is unavailable while TXT progress sync is on, because TXT books keep a single progress source.": "Legacy protocol for the sync server. It is unavailable while TXT progress sync is on, because TXT books keep a single progress source.",
+  "Cleaning rewrites {{count}} TXT book(s) in the library and keeps a .bak backup of each original. {{excluded}} record(s) excluded. Continue?": "Cleaning rewrites {{count}} TXT book(s) in the library and keeps a .bak backup of each original. {{excluded}} record(s) excluded. Continue?",
+  "Clean library TXT files in place: remove ads, watermarks and repeated chapter headings, repair split paragraphs and renumber full-width chapter digits. Each original is kept once as a .bak file next to the book, and the library record plus reading position are updated so reopening lands on the same chapter. Books in the recycle bin and unreadable files are excluded.": "Clean library TXT files in place: remove ads, watermarks and repeated chapter headings, repair split paragraphs and renumber full-width chapter digits. Each original is kept once as a .bak file next to the book, and the library record plus reading position are updated so reopening lands on the same chapter. Books in the recycle bin and unreadable files are excluded.",
+  "Cleaning library TXT...": "Cleaning library TXT..."
 }

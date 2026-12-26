@@ -65,6 +65,7 @@ const INVOKE_CHANNELS = new Set([
   "txt-sync-service-start",
   "txt-sync-service-stop",
   "txt-sync-service-status",
+  "txt-progress-command",
   "reload-reader",
   "reload-main",
   "new-chat",
@@ -114,6 +115,7 @@ const SEND_SYNC_CHANNELS = new Set([
   "user-data",
   "file-command-sync",
   "clipboard-read-text-sync",
+  "txt-progress-command-sync",
 ]);
 const EVENT_CHANNELS = new Set([
   "oauth-callback",
@@ -294,6 +296,10 @@ contextBridge.exposeInMainWorld("electronAPI", {
   on: (channel, listener) => listen(channel, listener),
   once: (channel, listener) => listen(channel, listener, true),
   removeListener,
+  txtProgress: {
+    sync: (command) => sendSync("txt-progress-command-sync", command),
+    invoke: (command) => invoke("txt-progress-command", command),
+  },
   // Electron 32+ 移除了 File.path，拖拽导入需经此取回真实磁盘路径
   getPathForFile: (file) => webUtils.getPathForFile(file),
   fs: file,

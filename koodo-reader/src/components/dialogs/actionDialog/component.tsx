@@ -13,6 +13,7 @@ import {
 } from "../../../assets/lib/kookit-extra-browser.min";
 import {
   CONTEXT_MENU_WIDTH,
+  applyTxtSyncPolicy,
   shouldSubmenuOpenLeft,
 } from "../../../utils/common";
 import {
@@ -145,6 +146,7 @@ const ActionDialog = (props: Pick<ActionDialogProps, "left" | "top">) => {
   };
   const handleRestoreBook = () => {
     ConfigService.deleteListConfig(currentBook.key, "deletedBooks");
+    applyTxtSyncPolicy();
     handleActionDialog(false);
     toast.success(t("Restore successful"));
     handleFetchBooks();

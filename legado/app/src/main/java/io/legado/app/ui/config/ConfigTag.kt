@@ -1,6 +1,7 @@
 package io.legado.app.ui.config
 
 object ConfigTag {
+    const val TXT_CONFIG = "txtProgressConfig"
 
     const val OTHER_CONFIG = "otherConfig"
     const val THEME_CONFIG = "themeConfig"

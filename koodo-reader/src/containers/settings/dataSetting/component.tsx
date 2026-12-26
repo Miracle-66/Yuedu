@@ -10,6 +10,7 @@ import {
   getWebsiteLang,
   getWebsiteUrl,
   listActiveBooks,
+  checkActiveTxtBooks,
   reloadManager,
   applyTxtSyncPolicy,
   isTxtSyncEnabled,
@@ -26,7 +27,7 @@ import {
   KOReaderUtil,
 } from "../../../assets/lib/kookit-extra-browser.min";
 import { changeLibrary, changePath } from "../../../utils/file/common";
-import { isDeviceLocalConfigKey } from "../../../utils/file/deviceLocalConfig";
+import { isDeviceLocalConfigKey, portableConfig } from "../../../utils/file/deviceLocalConfig";
 import SwitchRow from "../../../components/readerSettings/switchRow";
 import { getSnapshots } from "../../../utils/file/backup";
 import { restoreFromSnapshot } from "../../../utils/file/restore";
@@ -51,24 +52,27 @@ import {
 import TokenService from "../../../utils/storage/tokenService";
 import { useAppStore } from "../../../store/useAppStore";
 import BookUtil from "../../../utils/file/bookUtil";
+import { formatTxtCheck } from "../../../utils/reader/txtProgressSync";
 import {
   adoptLocalTxtSyncService,
-  checkTxtSyncAll,
   configureTxtSync,
   getTxtSyncConfig,
   getTxtSyncProfileSource,
+  invalidateTxtTasks,
   isLocalTxtSyncServiceAdoptable,
   releaseLocalTxtSyncService,
   pauseTxtSyncQueue,
   seedTxtSyncWithCurrentService,
   setTxtSyncProfileSource,
-} from "../../../utils/reader/txtProgressSync";
+} from "../../../utils/reader/txtProgressSyncClient";
 import {
-  applyTxtCleanRules,
+  cleanTxtContent,
   getTxtCleanRules,
   resetTxtCleanRules,
   saveTxtCleanRules,
 } from "../../../utils/reader/txtCleanRules";
+import { migrateTxtLocation } from "../../../utils/reader/txtCleanApply";
+import { clearTxtSourceCache } from "../../../utils/reader/txtSource";
 
 export interface SettingInfoState {
   storageLocation: string;
@@ -97,7 +101,8 @@ export interface SettingInfoState {
 }
 
 declare var window: any;
-const DataSetting = () => {
+type Section = 'progress'|'host'|'transfer'|'library'|'backup'|'cleanup'|'legacy'|'cache';
+const DataSetting = ({section = 'library'}:{section?:Section}) => {
   const handleFetchBooks = useAppStore((s) => s.handleFetchBooks);
   const books = useAppStore((s) => s.manager.books) || [];
   const { t } = useTranslation();
@@ -149,7 +154,7 @@ const DataSetting = () => {
 
   useEffect(() => {
     const init = async () => {
-      if (!isElectron) {
+      if (!isElectron && section === 'library') {
         const status = await LocalFileManager.getPermissionStatus();
         setState({
           storageLocation: status.directoryName || "",
@@ -157,11 +162,8 @@ const DataSetting = () => {
         });
       }
       if (isElectron) {
-        setState({
-          snapshotList: getSnapshots(),
-        });
-        applyTxtSyncPolicy();
-        getLanTransferStatus()
+        if (section === 'backup') setState({snapshotList:getSnapshots()});
+        if (section === 'transfer') getLanTransferStatus()
           .then((info) => {
             if (info) {
               setState({ lanTransferInfo: info });
@@ -170,7 +172,7 @@ const DataSetting = () => {
           .catch(() => undefined);
         // Status is read-only here: opening the page must never re-point the
         // progress client at another service.
-        window.electronAPI
+        if (section === 'host') window.electronAPI
           .invoke("txt-sync-service-status")
           .then((info: any) => {
             if (info) {
@@ -267,7 +269,13 @@ const DataSetting = () => {
       }
       return;
     }
-    await clearAllData();
+    try {
+      await clearAllData();
+    } catch (error) {
+      console.error("Failed to clear application data", error);
+      toast.error(t("Clear failed"));
+      return;
+    }
     toast.success(t("Clear successful"));
     setTimeout(() => {
       reloadManager();
@@ -426,7 +434,7 @@ const DataSetting = () => {
       return;
     }
     const baseUrl = String(result.baseUrl || "").trim();
-    const token = String(result.token || "").trim() || saved?.token || "";
+    const token = String(result.token || "").trim() || (baseUrl === saved?.baseUrl ? saved.token : '');
     if (!baseUrl || !token) {
       toast.error(t("Please fill in all fields"));
       return;
@@ -437,6 +445,7 @@ const DataSetting = () => {
       deviceId: String(result.deviceId || "").trim() || "windows",
     });
     setTxtSyncProfileSource("manual");
+    setState({txtSyncStatus:''});
     toast.success(t("Change successful"));
   };
 
@@ -486,6 +495,7 @@ const DataSetting = () => {
       ConfigService.setReaderConfig("isEnableKoReaderSync", "no");
       setState({ isEnableKoReaderSync: false });
     }
+    invalidateTxtTasks();
     ConfigService.setReaderConfig("txtSyncEnabled", nextEnabled ? "yes" : "no");
     applyTxtSyncPolicy();
     setState({ isTxtSyncEnabled: nextEnabled });
@@ -508,24 +518,16 @@ const DataSetting = () => {
       return;
     }
     applyTxtSyncPolicy();
-    const report = await checkTxtSyncAll(uploadPending);
+    const report = await checkActiveTxtBooks(uploadPending).catch(error=>{
+      toast.error(String(error));return null;
+    });
+    if (!report) return;
     if (report.requiresConfig) {
       setState({ txtSyncStatus: t("No TXT progress service configured") });
       toast.error(t("No TXT progress service configured"));
       return;
     }
-    const summary = t(
-      "Checked {{checked}} · same {{same}} · uploaded {{uploaded}} · applied {{applied}} · conflicts {{conflicts}} · skipped {{skipped}} · failed {{failed}}",
-      {
-        checked: report.checked,
-        same: report.same,
-        uploaded: report.uploaded,
-        applied: report.applied,
-        conflicts: report.conflicts,
-        skipped: report.skipped,
-        failed: report.failed,
-      }
-    );
+    const summary = formatTxtCheck(report);
     setState({ txtSyncStatus: summary });
     if (report.conflicts || report.failed) {
       toast.error(summary);
@@ -543,6 +545,8 @@ const DataSetting = () => {
         await window.electronAPI.invoke("txt-sync-service-stop");
       } catch (error) {
         console.error("Failed to stop TXT sync service:", error);
+        toast.error('停止失败，请检查本机服务');
+        return;
       }
       // Stopping the local server gives back the profile that was in use
       // before, instead of leaving the client pointed at a dead address.
@@ -627,7 +631,7 @@ const DataSetting = () => {
     }
     const confirmed = await vexComfirmAsync(
       t(
-        "Cleaning writes a .cleaned.txt copy for {{count}} book(s); originals and library records stay untouched. {{excluded}} record(s) excluded.",
+        "Cleaning rewrites {{count}} TXT book(s) in the library and keeps a .bak backup of each original. {{excluded}} record(s) excluded. Continue?",
         { count: selection.candidates.length, excluded: selection.rejected.length }
       ),
       "Confirm",
@@ -638,38 +642,109 @@ const DataSetting = () => {
     }
     const rules = getTxtCleanRules();
     const fs = window.electronAPI.fs;
-    let written = 0;
-    let unchanged = 0;
+    const pathApi = window.electronAPI.path;
+    const libraryDir = pathApi.join(getStorageLocation() || "", "book");
+    let cleaned = 0;
+    let skipped = 0;
     let failed = 0;
+    setState({ cleanStatus: t("Cleaning library TXT...") });
     for (const { record, path } of selection.candidates) {
+      const key = String(record.key);
       try {
-        const raw = fs.readFileSync(path);
-        const charset = String(record.charset || "utf-8").toLowerCase();
+        // The reader always loads the library copy, so that is the file to fix.
+        const target = pathApi.join(
+          libraryDir,
+          key + "." + String(record.format || "txt").toLowerCase()
+        );
+        const source = fs.existsSync(target) ? target : path;
+        const raw = fs.readFileSync(source);
+        const bytes = raw instanceof Uint8Array ? raw : new Uint8Array(raw);
+        const declared = String(record.charset || "utf-8");
         let text = "";
-        try {
-          text = new TextDecoder(charset).decode(raw);
-        } catch {
-          text = new TextDecoder("utf-8").decode(raw);
+        let decoded = false;
+        for (const charset of [declared, "utf-8", "gb18030"]) {
+          try {
+            text = new TextDecoder(charset, { fatal: true }).decode(bytes);
+            decoded = true;
+            break;
+          } catch {
+            // Try the next candidate encoding.
+          }
         }
-        const result = applyTxtCleanRules(text, rules);
+        if (!decoded) {
+          throw new Error("Undecodable text encoding");
+        }
+        const result = cleanTxtContent(text, rules);
         if (!result.changed) {
-          unchanged++;
+          skipped++;
           continue;
         }
-        const outPath = path.replace(/\.txt$/iu, "") + ".cleaned.txt";
-        fs.writeFileSync(outPath, new TextEncoder().encode(result.text));
-        written++;
+        const outBytes = new TextEncoder().encode(result.text);
+        // Keep the original once; a second run must not overwrite the backup.
+        const backup = target + ".bak";
+        if (!fs.existsSync(backup)) {
+          fs.copyFileSync(source, backup);
+        }
+        const temp = target + ".cleaning";
+        fs.writeFileSync(temp, outBytes);
+        fs.renameSync(temp, target);
+        // BookUtil.isBookExist deletes files whose size differs from the record,
+        // so the row must be updated in the same step as the file.
+        await DatabaseService.saveRecord(
+          {
+            ...record,
+            size: outBytes.length,
+            charset: "UTF-8",
+            md5: window.electronAPI.crypto.md5(outBytes),
+          },
+          "books"
+        );
+        // Drop derived caches that were built from the old bytes.
+        try {
+          const cache = pathApi.join(libraryDir, "cache-" + key + ".zip");
+          if (fs.existsSync(cache)) {
+            fs.unlinkSync(cache);
+          }
+        } catch (error) {
+          console.error("TXT cleanup cache removal failed:", error);
+        }
+        clearTxtSourceCache(key);
+        try {
+          const previous = ConfigService.getObjectConfig(
+            key,
+            "recordLocation",
+            {}
+          );
+          const migrated = await migrateTxtLocation(text, result.text, previous);
+          if (migrated) {
+            ConfigService.setObjectConfig(
+              key,
+              migrated.location,
+              "recordLocation"
+            );
+          }
+        } catch (error) {
+          console.error("TXT cleanup position migration failed:", error);
+        }
+        cleaned++;
       } catch (error) {
         console.error("TXT cleanup failed:", error);
         failed++;
       }
     }
     const summary = t(
-      "Wrote {{written}} cleaned copy(ies), unchanged {{unchanged}}, failed {{failed}}",
-      { written, unchanged, failed }
+      "Cleaned {{cleaned}} book(s), skipped {{skipped}}, failed {{failed}}",
+      { cleaned, skipped, failed }
     );
     setState({ cleanStatus: summary });
-    toast.success(summary);
+    if (cleaned > 0) {
+      await handleFetchBooks();
+    }
+    if (failed > 0) {
+      toast.error(summary);
+    } else {
+      toast.success(summary);
+    }
   };
 
   const handleDataSetting = async (item: any) => {
@@ -858,49 +933,42 @@ const DataSetting = () => {
   const handleChangeLocation = async () => {
     const ipcRenderer = window.electronAPI;
     const newPath = await ipcRenderer.invoke("select-path");
-    if (!newPath) {
-      return;
-    }
-    // Files are moving; the pending queue must not write while the library is
-    // half-migrated.
+    if (!newPath) return;
     pauseTxtSyncQueue(true);
-    let isSuccess = await changePath(newPath);
-    if (!isSuccess) {
-      pauseTxtSyncQueue(false);
+    try {
+      if (!(await changePath(newPath))) {
+        toast.error(t("Change failed"));
+        return;
+      }
+      ConfigService.setItem("storageLocation", newPath);
+      setState({ storageLocation: newPath });
+      try {
+        const fs = window.electronAPI.fs;
+        const pathApi = window.electronAPI.path;
+        const bookDir = pathApi.join(newPath, "book");
+        fs.mkdirSync(bookDir, { recursive: true });
+        const records: any[] = (await DatabaseService.getAllRecords("books")) || [];
+        for (const record of records) {
+          if (!record.key || !record.format) continue;
+          const target = pathApi.join(bookDir, `${record.key}.${String(record.format).toLowerCase()}`);
+          if (!fs.existsSync(target) && record.path && fs.existsSync(record.path)) {
+            fs.copyFileSync(record.path, target);
+            record.size = fs.statSync(target).size;
+            await DatabaseService.saveRecord(record, "books");
+          }
+        }
+      } catch (error) {
+        console.error("Failed to migrate linked books:", error);
+      }
+      await ipcRenderer.invoke("cloud-close", { service: ConfigService.getItem("defaultSyncOption") });
+    } catch (error) {
+      console.error(error);
       toast.error(t("Change failed"));
       return;
+    } finally {
+      applyTxtSyncPolicy();
+      pauseTxtSyncQueue(false);
     }
-    ConfigService.setItem("storageLocation", newPath);
-    setState({ storageLocation: newPath });
-    try {
-      const fs = window.electronAPI.fs;
-      const pathApi = window.electronAPI.path;
-      const bookDir = pathApi.join(newPath, "book");
-      fs.mkdirSync(bookDir, { recursive: true });
-      const records: any[] =
-        (await DatabaseService.getAllRecords("books")) || [];
-      for (const record of records) {
-        if (!record.key || !record.format) continue;
-        const target = pathApi.join(
-          bookDir,
-          `${record.key}.${String(record.format).toLowerCase()}`
-        );
-        if (!fs.existsSync(target) && record.path && fs.existsSync(record.path)) {
-          fs.copyFileSync(record.path, target);
-          record.size = fs.statSync(target).size;
-          await DatabaseService.saveRecord(record, "books");
-        }
-      }
-    } catch (error) {
-      console.error("Failed to migrate linked books:", error);
-    }
-    let targetDrive = ConfigService.getItem("defaultSyncOption");
-    await ipcRenderer.invoke("cloud-close", {
-      service: targetDrive,
-    });
-
-    applyTxtSyncPolicy();
-    setTimeout(() => pauseTxtSyncQueue(false), 3000);
     toast.success(t("Change successful"));
     handleFetchBooks();
   };
@@ -908,47 +976,41 @@ const DataSetting = () => {
     if (isElectron) {
       const ipcRenderer = window.electronAPI;
       const newPath = await ipcRenderer.invoke("select-path");
-      if (!newPath) {
-        return;
-      }
+      if (!newPath) return;
       pauseTxtSyncQueue(true);
-      let isSuccess = await changeLibrary(newPath);
-      if (!isSuccess) {
-        pauseTxtSyncQueue(false);
-        toast.error(t("Switch failed"));
-        return;
-      }
-      ConfigService.setItem("storageLocation", newPath);
-      setState({ storageLocation: newPath });
       try {
-        let fs = window.electronAPI.fs;
-        let text = fs.readFileSync(
-          window.electronAPI.path.join(newPath, "config", "config.json"),
-          "utf-8"
-        );
-        let config = JSON.parse(text);
-        for (let key in config) {
-          // Preferences travel with a library; the progress server, the device
-          // id, the pending queue and the storage path belong to this computer.
-          if (isDeviceLocalConfigKey(key)) {
-            continue;
+        if (!(await changeLibrary(newPath))) {
+          toast.error(t("Switch failed"));
+          return;
+        }
+        ConfigService.setItem("storageLocation", newPath);
+        setState({ storageLocation: newPath });
+        try {
+          const text = window.electronAPI.fs.readFileSync(
+            window.electronAPI.path.join(newPath, "config", "config.json"),
+            "utf-8"
+          );
+          const config = JSON.parse(text);
+          for (const key in config) {
+            if (isDeviceLocalConfigKey(key)) continue;
+            ConfigService.setItem(key, portableConfig(key, config[key], ConfigService.getItem(key)));
           }
-          ConfigService.setItem(key, config[key]);
+        } catch (error) {
+          console.error("Error reading config.json:", error);
+        }
+        await ipcRenderer.invoke("cloud-close", { service: ConfigService.getItem("defaultSyncOption") });
+        if (ConfigService.getItem("yueduSyncRecordMigrated") !== "yes") {
+          await generateSyncRecord();
+          ConfigService.setItem("yueduSyncRecordMigrated", "yes");
         }
       } catch (error) {
-        console.error("Error reading config.json:", error);
+        console.error(error);
+        toast.error(t("Switch failed"));
+        return;
+      } finally {
+        applyTxtSyncPolicy();
+        pauseTxtSyncQueue(false);
       }
-      let targetDrive = ConfigService.getItem("defaultSyncOption");
-      await ipcRenderer.invoke("cloud-close", {
-        service: targetDrive,
-      });
-      applyTxtSyncPolicy();
-      // The legacy sync record is written once on upgrade, not on every switch.
-      if (ConfigService.getItem("yueduSyncRecordMigrated") !== "yes") {
-        await generateSyncRecord();
-        ConfigService.setItem("yueduSyncRecordMigrated", "yes");
-      }
-      setTimeout(() => pauseTxtSyncQueue(false), 3000);
       toast.success(t("Switch successful"));
       handleFetchBooks();
       setTimeout(() => {
@@ -1034,9 +1096,9 @@ const DataSetting = () => {
         : "";
     return (
       <>
-        {renderSwitchOption(dataSettingList)}
+        {section === 'progress' && <>
         <div className="setting-dialog-new-title">
-          <Trans>TXT progress sync master switch</Trans>
+          阅读进度同步
           <div style={{ display: "flex", justifyContent: "flex-end" }}>
             <span
               className="change-location-button"
@@ -1057,6 +1119,47 @@ const DataSetting = () => {
             kept.
           </Trans>
         </p>
+        <div className="setting-dialog-new-title">
+          进度服务
+          <div style={{ display: "flex", justifyContent: "flex-end" }}>
+            <span
+              className="change-location-button"
+              style={{ marginRight: "10px" }}
+              onClick={handleTxtSyncSetting}
+            >
+              <Trans>Configure</Trans>
+            </span>
+            <span
+              className="change-location-button"
+              style={{ marginRight: "10px" }}
+              onClick={() => runTxtSyncCheck(false)}
+            >
+              检查差异
+            </span>
+            <span className="change-location-button" onClick={() => runTxtSyncCheck(true)}>
+              上传待传进度
+            </span>
+          </div>
+        </div>
+        <p className="setting-option-subtitle">
+          <Trans>
+            Sync TXT reading positions through your own HTTPS progress service.
+          </Trans>
+        </p>
+        <div className="setting-dialog-location-title">
+          {getTxtSyncConfig()
+            ? `${t("Active service")}: ${getTxtSyncConfig()?.baseUrl} (${
+                getTxtSyncProfileSource() === "local" ? t("This PC") : t("Manual")
+              })`
+            : t("No TXT progress service configured")}
+        </div>
+        {stateRef.current.txtSyncStatus && (
+          <div className="setting-dialog-location-title">
+            {stateRef.current.txtSyncStatus}
+          </div>
+        )}
+        </>}
+        {section === 'host' && <>
         {isElectron && (
           <>
             <div className="setting-dialog-new-title">
@@ -1104,45 +1207,8 @@ const DataSetting = () => {
             ) : null}
           </>
         )}
-        <div className="setting-dialog-new-title">
-          <Trans>TXT progress sync</Trans>
-          <div style={{ display: "flex", justifyContent: "flex-end" }}>
-            <span
-              className="change-location-button"
-              style={{ marginRight: "10px" }}
-              onClick={handleTxtSyncSetting}
-            >
-              <Trans>Configure</Trans>
-            </span>
-            <span
-              className="change-location-button"
-              style={{ marginRight: "10px" }}
-              onClick={() => runTxtSyncCheck(false)}
-            >
-              <Trans>Check remote</Trans>
-            </span>
-            <span className="change-location-button" onClick={() => runTxtSyncCheck(true)}>
-              <Trans>Sync now</Trans>
-            </span>
-          </div>
-        </div>
-        <p className="setting-option-subtitle">
-          <Trans>
-            Sync TXT reading positions through your own HTTPS progress service.
-          </Trans>
-        </p>
-        <div className="setting-dialog-location-title">
-          {getTxtSyncConfig()
-            ? `${t("Active service")}: ${getTxtSyncConfig()?.baseUrl} (${
-                getTxtSyncProfileSource() === "local" ? t("This PC") : t("Manual")
-              })`
-            : t("No TXT progress service configured")}
-        </div>
-        {stateRef.current.txtSyncStatus && (
-          <div className="setting-dialog-location-title">
-            {stateRef.current.txtSyncStatus}
-          </div>
-        )}
+        </>}
+        {section === 'cleanup' && <>
         <div className="setting-dialog-new-title">
           <Trans>TXT cleanup</Trans>
           <div style={{ display: "flex", justifyContent: "flex-end" }}>
@@ -1163,11 +1229,12 @@ const DataSetting = () => {
         </div>
         <p className="setting-option-subtitle">
           <Trans>
-            Apply editable regex rules to library TXT files to remove ads,
-            watermarks and duplicate chapter titles. Each match is written to a
-            separate .cleaned.txt copy; original files and library records are
-            never modified. Books in the recycle bin and unreadable files are
-            excluded.
+            Clean library TXT files in place: remove ads, watermarks and repeated
+            chapter headings, repair split paragraphs and renumber full-width
+            chapter digits. Each original is kept once as a .bak file next to the
+            book, and the library record plus reading position are updated so
+            reopening lands on the same chapter. Books in the recycle bin and
+            unreadable files are excluded.
           </Trans>
         </p>
         {stateRef.current.showCleanRules && (
@@ -1210,6 +1277,8 @@ const DataSetting = () => {
             {stateRef.current.cleanStatus}
           </div>
         )}
+        </>}
+        {section === 'transfer' && <>
         {isElectron && (
           <>
             <div className="setting-dialog-new-title">
@@ -1249,8 +1318,13 @@ const DataSetting = () => {
             )}
           </>
         )}
+        </>}
+        {section === 'legacy' && <>
+        {renderSwitchOption(dataSettingList)}
         {renderNoteSyncOptions()}
         {renderWordSyncOptions()}
+        </>}
+        {section === 'library' && <>
         {isElectron && (
           <>
             <div className="setting-dialog-new-title">
@@ -1352,6 +1426,8 @@ const DataSetting = () => {
             </div>
           </>
         )}
+        </>}
+        {section === 'backup' && <>
         {isElectron && (
           <>
             <div className="setting-dialog-new-title">
@@ -1588,6 +1664,8 @@ const DataSetting = () => {
             }
           </Trans>
         </p>
+        </>}
+        {section === 'cache' && <>
 
         {isElectron && (
           <>
@@ -1699,6 +1777,7 @@ const DataSetting = () => {
             </span>
           </div>
         </div>
+        </>}
       </>
     );
   };

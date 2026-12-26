@@ -58,6 +58,12 @@
         app:iconSpaceReserved="false">
 
         <io.legado.app.lib.prefs.Preference
+            android:icon="@drawable/ic_cfg_web"
+            android:key="txtProgressConfig"
+            android:title="@string/txt_sync_config"
+            app:iconSpaceReserved="false" />
+
+        <io.legado.app.lib.prefs.Preference
             android:icon="@drawable/ic_cfg_backup"
             android:key="web_dav_setting"
             android:summary="@string/web_dav_set_import_old"

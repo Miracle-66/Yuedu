@@ -1,0 +1,5 @@
+<resources>
+    <string name="txt_not_indexed">TXT progress index missing. Open a book first.</string>
+    <string name="txt_find_host">Find a local progress server</string>
+    <string name="txt_old_webdav">WebDAV progress (not for local TXT)</string>
+</resources>

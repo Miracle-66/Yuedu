@@ -1,0 +1,5 @@
+<resources>
+    <string name="txt_not_indexed">尚未建立 TXT 进度索引，请先打开书籍</string>
+    <string name="txt_find_host">查找局域网进度服务</string>
+    <string name="txt_old_webdav">WebDAV 进度（不含本地 TXT）</string>
+</resources>

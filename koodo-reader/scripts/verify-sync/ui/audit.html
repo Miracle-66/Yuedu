@@ -1,0 +1,4 @@
+<!DOCTYPE html><meta charset="utf-8"><script src="/lib/vex-js/vex.combined.min.js"></script><link rel="stylesheet" href="/lib/vex-js/vex.min.css"><link rel="stylesheet" href="/lib/vex-js/vex-theme-wireframe.min.css"><div id="root"></div><script>
+vex.defaultOptions.className='vex-theme-wireframe';window.calls=[];window.writes=[];
+window.electronAPI={fs:{existsSync:p=>p.endsWith('.TXT'),readdirSync:()=>[],readFileSync:()=>new TextEncoder().encode('免费阅读室今天开门。'),copyFileSync:()=>{},writeFileSync:p=>writes.push(p)},path:{join:(...s)=>s.join('/'),sep:'/'},sendSync:k=>k==='storage-location'?'D:/Library':'',invoke:async(k,args)=>{calls.push([k,args]);if(k==='lan-transfer-start')return {books:args.books,urls:[]};if(k==='txt-sync-service-status'&&window.online)return {port:8787,token:'demo'};if(k==='get-cache-size')return 0;return null},on:()=>{},removeListener:()=>{},platform:'win32'};
+</script><script type="module" src="/scripts/verify-sync/ui/audit.tsx"></script>

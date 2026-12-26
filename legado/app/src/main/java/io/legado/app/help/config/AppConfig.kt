@@ -822,6 +822,14 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
             appCtx.putPrefBoolean(PreferKey.welcomeShowIconDark, value)
         }
 
+    val txtProfileId: String
+        get() = txtSyncBaseUrl.orEmpty().trim().trimEnd('/') + "#" +
+            appCtx.getPrefString("txtServiceEpoch", "initial").orEmpty()
+
+    fun rotateTxtProfile() {
+        appCtx.putPrefString("txtServiceEpoch", java.util.UUID.randomUUID().toString())
+    }
+
     var txtSyncEnabled
         get() = appCtx.getPrefBoolean(PreferKey.txtSyncEnabled, true)
         set(value) {

@@ -49,7 +49,8 @@ data class TxtSyncState(
     var pendingRemote: TxtSyncPendingRemote? = null,
     var lastSuccessAt: Long? = null,
     var retryAt: Long? = null,
-    var lastError: String? = null
+    var lastError: String? = null,
+    var profileId: String? = null
 )
 
 data class TxtSyncRecord(
@@ -121,6 +122,13 @@ object TxtSyncHttpTransport : TxtSyncTransport {
 }
 
 object TxtProgressSync {
+    fun bindProfile(state: TxtSyncState, profileId: String): TxtSyncState =
+        if (state.profileId == profileId) state else state.copy(
+            profileId = profileId, baseRevision = null, baseOffset = null,
+            inFlight = null, pendingRemote = null, dirty = true,
+            retryAt = null, lastSuccessAt = null, lastError = null
+        )
+
     private val gson = Gson()
 
     fun stateToJson(state: TxtSyncState): String = gson.toJson(state)
