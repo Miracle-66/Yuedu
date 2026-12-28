@@ -1,0 +1,6 @@
+CREATE TABLE IF NOT EXISTS progress(
+ edition TEXT NOT NULL, rev INTEGER NOT NULL, pos INTEGER NOT NULL,
+ size INTEGER NOT NULL, device TEXT NOT NULL, op TEXT NOT NULL,
+ PRIMARY KEY(edition,rev), UNIQUE(edition,op),
+ CHECK(rev>0 AND pos BETWEEN 0 AND size AND size>0)
+);

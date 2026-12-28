@@ -12,6 +12,18 @@ release/
 # 交付物、整理后的测试产物与证据
 /deliverables/
 /test-artifacts/
+/Yuedu-Rebuild-1.0.zip
+
+# rebuild 重构工程：本地验证产物、数据库快照、测试书副本、临时凭据与外部工具
+/rebuild/build-logs/**/*.png
+/rebuild/build-logs/**/*.db
+/rebuild/build-logs/**/*.sqlite
+/rebuild/build-logs/*-phone.txt
+/rebuild/build-logs/*-token.txt
+/rebuild/build-logs/tunnel-*
+/rebuild/build-logs/legacy*/
+/rebuild/server/.wrangler/
+*.exe
 .cxx/
 .externalNativeBuild/
 .kotlin/

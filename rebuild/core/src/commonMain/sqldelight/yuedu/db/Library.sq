@@ -1,0 +1,160 @@
+CREATE TABLE book(
+  id TEXT PRIMARY KEY NOT NULL,
+  title TEXT NOT NULL,
+  origin TEXT NOT NULL
+);
+CREATE TABLE edition(
+  id TEXT PRIMARY KEY NOT NULL,
+  book TEXT NOT NULL REFERENCES book(id),
+  units INTEGER NOT NULL CHECK(units>0),
+  norm INTEGER NOT NULL
+);
+CREATE TABLE local_file(
+  edition TEXT PRIMARY KEY NOT NULL REFERENCES edition(id),
+  path TEXT NOT NULL,
+  encoding TEXT NOT NULL,
+  index_version INTEGER NOT NULL
+);
+CREATE TABLE chapter(
+  edition TEXT REFERENCES edition(id),
+  ruleset TEXT NOT NULL,
+  start INTEGER NOT NULL,
+  title TEXT NOT NULL,
+  PRIMARY KEY(edition,ruleset,start)
+);
+CREATE TABLE checkpoint(
+  profile TEXT NOT NULL,
+  edition TEXT REFERENCES edition(id),
+  state_json TEXT NOT NULL,
+  PRIMARY KEY(profile,edition)
+);
+CREATE TABLE bookmark(
+  id TEXT PRIMARY KEY NOT NULL,
+  edition TEXT REFERENCES edition(id),
+  pos INTEGER NOT NULL,
+  label TEXT NOT NULL,
+  deleted INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE reading_session(
+  id TEXT PRIMARY KEY NOT NULL,
+  book TEXT REFERENCES book(id),
+  device TEXT NOT NULL,
+  started_ms INTEGER NOT NULL,
+  active_ms INTEGER NOT NULL CHECK(active_ms>=0)
+);
+CREATE TABLE imported(
+  source TEXT NOT NULL,
+  old_id TEXT NOT NULL,
+  target TEXT NOT NULL,
+  PRIMARY KEY(source,old_id)
+);
+
+insertBook:
+INSERT INTO book(id,title,origin) VALUES(?,?,?);
+
+insertEdition:
+INSERT INTO edition(id,book,units,norm) VALUES(?,?,?,?);
+
+insertLocalFile:
+INSERT INTO local_file(edition,path,encoding,index_version) VALUES(?,?,?,?);
+
+shelf:
+SELECT book.id AS bookId, book.title AS title, book.origin AS origin, edition.id AS editionId,
+       edition.units AS units, local_file.path AS path, local_file.encoding AS encoding
+FROM book
+JOIN edition ON edition.book = book.id
+LEFT JOIN local_file ON local_file.edition = edition.id
+ORDER BY book.title;
+
+editionById:
+SELECT id, book, units, norm FROM edition WHERE id = ?;
+
+localFile:
+SELECT edition, path, encoding, index_version FROM local_file WHERE edition = ?;
+
+updateLocalFile:
+UPDATE local_file SET path = ?, encoding = ?, index_version = ? WHERE edition = ?;
+
+deleteLocalFile:
+DELETE FROM local_file WHERE edition = ?;
+
+editionsOfBook:
+SELECT id FROM edition WHERE book = ?;
+
+deleteEdition:
+DELETE FROM edition WHERE id = ?;
+
+deleteBook:
+DELETE FROM book WHERE id = ?;
+
+chapters:
+SELECT start, title FROM chapter WHERE edition = ? AND ruleset = ? ORDER BY start;
+
+insertChapter:
+INSERT INTO chapter(edition,ruleset,start,title) VALUES(?,?,?,?);
+
+deleteChapters:
+DELETE FROM chapter WHERE edition = ? AND ruleset = ?;
+
+deleteChaptersOfEdition:
+DELETE FROM chapter WHERE edition = ?;
+
+deleteBookmarksOfEdition:
+DELETE FROM bookmark WHERE edition = ?;
+
+deleteCheckpointsOfEdition:
+DELETE FROM checkpoint WHERE edition = ?;
+
+deleteSessionsOfBook:
+DELETE FROM reading_session WHERE book = ?;
+
+checkpoint:
+SELECT state_json FROM checkpoint WHERE profile = ? AND edition = ?;
+
+putCheckpoint:
+INSERT OR REPLACE INTO checkpoint(profile,edition,state_json) VALUES(?,?,?);
+
+deleteCheckpoint:
+DELETE FROM checkpoint WHERE profile = ? AND edition = ?;
+
+bookmarks:
+SELECT id, pos, label FROM bookmark WHERE edition = ? AND deleted = 0 ORDER BY pos;
+
+insertBookmark:
+INSERT INTO bookmark(id,edition,pos,label,deleted) VALUES(?,?,?,?,0);
+
+tombstoneBookmark:
+UPDATE bookmark SET deleted = 1 WHERE id = ?;
+
+sessions:
+SELECT id, book, device, started_ms, active_ms FROM reading_session ORDER BY started_ms;
+
+upsertSession:
+INSERT OR REPLACE INTO reading_session(id,book,device,started_ms,active_ms) VALUES(?,?,?,?,?);
+
+sessionById:
+SELECT id, book, device, started_ms, active_ms FROM reading_session WHERE id = ?;
+
+totalActive:
+SELECT COALESCE(SUM(active_ms),0) FROM reading_session;
+
+activeSince:
+SELECT COALESCE(SUM(active_ms),0) FROM reading_session WHERE started_ms >= ?;
+
+importedTarget:
+SELECT target FROM imported WHERE source = ? AND old_id = ?;
+
+markImported:
+INSERT OR REPLACE INTO imported(source,old_id,target) VALUES(?,?,?);
+
+bookmarkById:
+SELECT id, edition, pos FROM bookmark WHERE id = ?;
+
+importedCount:
+SELECT COUNT(*) FROM imported WHERE source = ?;
+
+lastReadByBook:
+SELECT book, MAX(started_ms) AS lastMs FROM reading_session WHERE book IS NOT NULL GROUP BY book;
+
+checkpointsOfProfile:
+SELECT edition, state_json FROM checkpoint WHERE profile = ?;

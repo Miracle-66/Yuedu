@@ -1,0 +1,43 @@
+{
+  "version": 1,
+  "rules": [
+    {
+      "id": "cn",
+      "kind": "chapter",
+      "order": 10,
+      "enabled": true,
+      "pattern": "^[　 \\t]*(第[零〇一二三四五六七八九十百千万两0-9]+[章节卷回篇]|序章|楔子|尾声|后记|番外).{0,36}$"
+    },
+    {
+      "id": "en",
+      "kind": "chapter",
+      "order": 20,
+      "pattern": "(?i)^chapter +[0-9]+.{0,40}$"
+    },
+    {
+      "id": "heading-space",
+      "kind": "title",
+      "order": 30,
+      "pattern": "^[　 \\t]+",
+      "replacement": ""
+    },
+    {
+      "id": "example-ad",
+      "kind": "body",
+      "order": 40,
+      "enabled": true,
+      "literal": true,
+      "pattern": "【示例广告】",
+      "replacement": ""
+    },
+    {
+      "id": "private-fix",
+      "kind": "body",
+      "book": "demo",
+      "order": 50,
+      "literal": true,
+      "pattern": "错別字",
+      "replacement": "错别字"
+    }
+  ]
+}
