@@ -2,6 +2,8 @@
 
 本仓库是独立的自包含代码仓库。`koodo-reader/`（桌面端，基于 Koodo Reader 精简改造）、`legado/`（Android 端，基于阅读修改）和 `kookit/`（TXT 阅读引擎）均为直接源码目录，不提交到各自上游仓库。上游自带的 README、LICENSE 说明文档已清理，仅保留 App 内运行时读取的帮助文档与打包资产中的许可文件。
 
+`rebuild/` 是并存的**独立重构工程**（Yuedu 重建开发包 1.0，Kotlin Multiplatform + Compose），不是对 V7 旧基线的补丁；两套工程都在本仓库内统一版本化。详见第 7 节。
+
 核心目标：以长篇中文 TXT 为主，本地离线可读、Windows 与 Android 跨端续读；正文只在局域网传输、不上公网，公网仅交换位置与版本信息。不另建第二套阅读器、书架或同步状态系统。
 
 ---
@@ -12,10 +14,11 @@
 
 ```text
 Yuedu/
-├── README.md               项目说明（唯一 README）
+├── README.md               顶层项目说明（各子工程另有自身文档）
 ├── koodo-reader/           Windows 桌面端（Electron 35 + React 19 + Vite 6 + Zustand）
 ├── legado/                 Android 端（Kotlin + Room）
 ├── kookit/                 阅读引擎源码
+├── rebuild/                独立重构工程 1.0（Kotlin Multiplatform + Compose，详见第 7 节）
 ├── sync-service/           Python 标准库参考进度服务（带测试）
 ├── tools/                  校正本生成与局域网传输 Python 工具（带测试）
 ├── deliverables/           当前接入基线手册（仅 reader-sync-v7.zip）
@@ -171,3 +174,33 @@ npm run test:sync -- multiwindow boundaries --exe "..\dist\windows-owner-final-2
 | Android TXT 状态机与坐标 | `legado/modules/legado-core/src/main/kotlin/io/legado/core/txt/`（`TxtProgressSync.kt`、`TxtLocation.kt`） |
 | Android 配置与阅读绑定 | `legado/app/src/main/java/io/legado/app/help/config/AppConfig.kt`、`model/ReadBook.kt`、`res/xml/pref_config_txt_progress.xml` |
 | 参考 Python 进度服务 | `sync-service/server.py`、`sync-service/test_server.py` |
+
+---
+
+## 7. 独立重构工程 `rebuild/`
+
+`rebuild/` 是从零重建的独立工程（Yuedu 重建开发包 1.0，基于 Kotlin Multiplatform + Compose，2026-12-28 起）。它以本仓库 `a199799` 为基线，但**不是旧基线的补丁或可安装版**；本包联测通过不代表 V7 旧版已修复（旧版双向失败的根因未在原设备复现）。
+
+| 先看什么 | 用途 |
+| --- | --- |
+| `rebuild/START_HERE.md` | 双端往返复测、本地/自托管服务与联调步骤 |
+| `rebuild/README.md` | 阶段进度（P0–P3）、已实现与尚待实现边界 |
+| `rebuild/docs/01-product.md`、`rebuild/GUIDE.md` | 产品与架构、规则、同步、部署、迁移和验收 |
+| `rebuild/AI_DEVELOPMENT_PROMPT.md` | 交给下一轮实现者的开发提示词 |
+| `rebuild/build-logs/p0-round1-evidence.md` … `p3-round1-evidence.md` | 各轮修改文件、实测证据与下一步 |
+
+源码结构：`core/src/commonMain`（状态机、锚点、统计去重）、`core/src/jvmShared`（双端共用 TXT 解码、规则、稀疏索引、书内搜索与 HTTP）、`core/src/jvmStore`（导入、规则快照、进度落盘、旧库只读迁移）、`app`（Android 与桌面共用界面与引擎）、`server`（Cloudflare Worker 与 Node 本地服务共用同一 Worker）、`checks`（双实例测试与取证脚本）、`migration` 与 `rules`。
+
+快速复测（从 `rebuild/` 目录，Node 22.24、Bash、curl；核心验证无需 Gradle 或 Android SDK）：
+
+```bash
+cd server
+npx --yes wrangler@4.54.0 d1 execute yuedu --local --file schema.sql
+npx --yes wrangler@4.54.0 dev --local --var TOKEN:test --port 8787
+# 另一终端，回到 rebuild/
+bash checks/run.sh http://127.0.0.1:8787
+```
+
+双端联调需 JDK 17 / Android SDK Platform 35，在 `rebuild/` 运行 `./gradlew :app:run` 与 `./gradlew :app:assembleDebug`（Windows 用 `gradlew.bat`）；`TOKEN=test` 只用于临时本地库，不得部署。完整步骤与验收口径以 `rebuild/START_HERE.md` 为准。
+
+`rebuild/` 的 Gradle/Wrangler 缓存、`tools/cloudflared.exe`、`build-logs/` 中的截图、数据库快照、合成测试书副本与临时 token/隧道文件，以及根目录 `Yuedu-Rebuild-1.0.zip` 归档包均在 `.gitignore` 中，不入库。
