@@ -20,7 +20,7 @@ class MainActivity:ComponentActivity(){
         enableEdgeToEdge()
         val version=runCatching{
             packageManager.getPackageInfo(packageName,0).versionName
-        }.getOrNull()?:"0.3"
+        }.getOrNull()?:"0.8"
         val repo=LibraryRepository(libraryDriver(this),filesDir)
         setContent {
             val chooser=rememberLauncherForActivityResult(OpenDocument()){ uri ->

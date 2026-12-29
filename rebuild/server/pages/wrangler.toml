@@ -1,0 +1,8 @@
+name = "yuedu-progress-pages"
+compatibility_date = "2025-10-01"
+pages_build_output_dir = "dist"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "yuedu"
+database_id = "dafd3e2b-2079-438f-a825-ba06fe115f67"

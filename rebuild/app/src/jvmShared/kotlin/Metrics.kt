@@ -10,7 +10,7 @@ import androidx.compose.ui.unit.sp
 enum class Platform { Desktop, Android }
 
 // Platform geometry only; colors live in Theme.kt. Sizes mirror the reference apps
-// (desktop: rail 190 / cell 133 / cover 105x150 / drawer 299; android: cover 66x90, 3:4 grid).
+// (desktop: rail 208 / cell 150 / cover 2:3 / drawer 312; android: 3-column grid, drawer sheets).
 data class UiMetrics(
     val railW: Dp,
     val navH: Dp,
@@ -33,17 +33,17 @@ data class UiMetrics(
 )
 
 private val DesktopMetrics = UiMetrics(
-    railW = 190.dp, navH = 0.dp, cellW = 133.dp, coverW = 105.dp, coverH = 150.dp,
-    listCoverW = 43.dp, listCoverH = 65.dp, drawerW = 299.dp, radiusCover = 2.dp,
-    radiusCard = 10.dp, radiusPill = 22.dp, gap = 12.dp, pad = 16.dp, screenPad = 22.dp,
-    barH = 56.dp, titleSp = 13.sp, subSp = 12.sp, bodySp = 14.sp
+    railW = 208.dp, navH = 0.dp, cellW = 150.dp, coverW = 150.dp, coverH = 225.dp,
+    listCoverW = 46.dp, listCoverH = 66.dp, drawerW = 312.dp, radiusCover = 5.dp,
+    radiusCard = 12.dp, radiusPill = 9.dp, gap = 16.dp, pad = 20.dp, screenPad = 28.dp,
+    barH = 68.dp, titleSp = 15.sp, subSp = 12.sp, bodySp = 14.sp
 )
 
 private val AndroidMetrics = UiMetrics(
     railW = 0.dp, navH = 66.dp, cellW = 112.dp, coverW = 72.dp, coverH = 96.dp,
-    listCoverW = 66.dp, listCoverH = 90.dp, drawerW = 0.dp, radiusCover = 3.dp,
-    radiusCard = 12.dp, radiusPill = 10.dp, gap = 8.dp, pad = 16.dp, screenPad = 16.dp,
-    barH = 56.dp, titleSp = 16.sp, subSp = 13.sp, bodySp = 14.sp
+    listCoverW = 52.dp, listCoverH = 74.dp, drawerW = 0.dp, radiusCover = 4.dp,
+    radiusCard = 14.dp, radiusPill = 9.dp, gap = 10.dp, pad = 14.dp, screenPad = 16.dp,
+    barH = 58.dp, titleSp = 15.sp, subSp = 12.sp, bodySp = 14.sp
 )
 
 fun metricsOf(p: Platform): UiMetrics = if (p == Platform.Desktop) DesktopMetrics else AndroidMetrics

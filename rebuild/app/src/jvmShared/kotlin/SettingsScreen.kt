@@ -20,6 +20,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -73,6 +74,8 @@ fun SettingsScreen(
     val m = LocalMetrics.current
     var diag by remember { mutableStateOf(false) }
     val theme = ReadTheme.of(prefs.theme)
+    val fieldShape = RoundedCornerShape(10.dp)
+    val buttonShape = RoundedCornerShape(10.dp)
 
     Column(
         modifier.fillMaxSize().padding(horizontal = m.screenPad)
@@ -81,76 +84,20 @@ fun SettingsScreen(
         TopBar(title = "设置", subtitle = "阅读偏好只在本机保存")
 
         SectionCard(title = "阅读默认") {
-            SliderRow(
-                "字号", prefs.fontSize.toFloat(), 12f..32f, valueText = "${prefs.fontSize}",
-                onValueChange = { onPrefs(prefs.copy(fontSize = it.toInt())) }
-            )
-            SliderRow(
-                "行距", prefs.lineSpacing, 1.1f..2.4f, valueText = String.format(java.util.Locale.ROOT, "%.2f", prefs.lineSpacing),
-                onValueChange = { onPrefs(prefs.copy(lineSpacing = it)) }
-            )
-            SliderRow(
-                "边距", prefs.marginDp.toFloat(), 8f..48f, valueText = "${prefs.marginDp} dp",
-                onValueChange = { onPrefs(prefs.copy(marginDp = it.toInt())) }
-            )
-            Spacer(Modifier.height(8.dp))
-            Text("正文主题", style = MaterialTheme.typography.bodySmall)
-            Spacer(Modifier.height(6.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ReadTheme.values().forEach { t ->
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Box(
-                            Modifier.size(38.dp).clip(RoundedCornerShape(8.dp))
-                                .background(t.bg)
-                                .border(
-                                    if (t == theme) 2.dp else 0.7.dp,
-                                    if (t == theme) MaterialTheme.colorScheme.primary
-                                    else MaterialTheme.colorScheme.outline,
-                                    RoundedCornerShape(8.dp)
-                                )
-                                .clickable {
-                                    onPrefs(prefs.copy(theme = t.name, dark = t.night))
-                                }
-                        ) {
-                            Text(
-                                "文",
-                                color = t.fg,
-                                fontSize = 15.sp,
-                                modifier = Modifier.align(Alignment.Center)
-                            )
-                        }
-                        Text(
-                            t.label,
-                            fontSize = 10.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
+            TypeControls(prefs, onPrefs)
+            Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("深色界面", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                Switch(checked = prefs.dark, onCheckedChange = { onPrefs(prefs.copy(dark = it)) })
             }
-            Spacer(Modifier.height(10.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                ChipToggle(
-                    if (prefs.columns == 1) "单列" else "双列", prefs.columns == 2,
-                    { onPrefs(prefs.copy(columns = if (prefs.columns == 1) 2 else 1)) })
-                ChipToggle(
-                    if (prefs.scroll) "滚动" else "翻页", prefs.scroll,
-                    { onPrefs(prefs.copy(scroll = !prefs.scroll)) })
-                ChipToggle("首行缩进", prefs.indent, { onPrefs(prefs.copy(indent = !prefs.indent)) })
-                ChipToggle(
-                    if (prefs.dark) "深色界面" else "浅色界面", prefs.dark,
-                    { onPrefs(prefs.copy(dark = !prefs.dark)) })
-            }
-            Row {
-                TextButton(onClick = {
-                    onPrefs(Prefs(url = url, fontSize = 18, lineSpacing = 1.5f, columns = m.columnsDefault(),
-                        marginDp = 24, scroll = false, dark = theme.night, indent = true, theme = theme.name,
-                        grid = prefs.grid))
-                }) { Text("还原默认") }
-            }
+            TextButton(onClick = {
+                onPrefs(defaultPrefs(m.railW.value > 0).copy(url=url, token=token, grid=prefs.grid,
+                    favorites=prefs.favorites, sort=prefs.sort, reverse=prefs.reverse, dark=prefs.dark))
+            }) { Text("还原阅读默认") }
         }
 
-        SectionCard(title = "TXT 规则", onClick = onOpenRules) {
-            InlineHelp("清洗广告、识别章节、单书覆盖；保存前先在样章解析，失败保留旧快照。")
+        SectionCard(title = "TXT 规则", onClick = onOpenRules,
+            action = { Text("管理 ›", color = MaterialTheme.colorScheme.primary, fontSize = 13.sp, modifier = Modifier.padding(end = 8.dp)) }) {
+            InlineHelp("分章规则、广告清洗、单书覆盖；保存前先在样章解析，失败保留旧快照。")
         }
 
         Spacer(Modifier.height(m.gap))
@@ -159,6 +106,7 @@ fun SettingsScreen(
                 value = url,
                 onValueChange = { onUrl(it.trim().trimEnd('/')) },
                 singleLine = true,
+                shape = fieldShape,
                 label = { Text("服务根地址（留空为本地 offline）") },
                 modifier = Modifier.fillMaxWidth()
             )
@@ -168,7 +116,8 @@ fun SettingsScreen(
                 value = token,
                 onValueChange = { onToken(it) },
                 singleLine = true,
-                label = { Text("令牌（仅内存）") },
+                shape = fieldShape,
+                label = { Text("令牌（保存在本机）") },
                 visualTransformation = PasswordVisualTransformation(),
                 modifier = Modifier.fillMaxWidth()
             )
@@ -179,10 +128,10 @@ fun SettingsScreen(
             }
             Spacer(Modifier.height(6.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(enabled = !busy && url.isNotBlank() && token.isNotBlank(), onClick = onVerify) {
+                Button(enabled = !busy && url.isNotBlank() && token.isNotBlank(), onClick = onVerify, shape = buttonShape) {
                     Text("验证连接")
                 }
-                Button(enabled = !busy, onClick = onSyncNow) { Text("立即同步") }
+                Button(enabled = !busy, onClick = onSyncNow, shape = buttonShape) { Text("立即同步") }
             }
             InlineHelp("验证连接不上传、不改变上次成功时间；只有落盘并确认无待传才算已同步。")
             if (message.isNotEmpty()) {
@@ -241,13 +190,14 @@ fun SettingsScreen(
                     value = mig.path,
                     onValueChange = { mig.onPath(it) },
                     singleLine = true,
+                    shape = fieldShape,
                     label = { Text("legado.db 副本路径") },
                     modifier = Modifier.fillMaxWidth()
                 )
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (mig.pick != null) TextButton(enabled = !mig.busy, onClick = mig.pick) { Text("选择文件") }
                     TextButton(enabled = !mig.busy, onClick = mig.onPreview) { Text("预览") }
-                    Button(enabled = !mig.busy && mig.preview != null, onClick = mig.onExecute) { Text("确认迁移") }
+                    Button(enabled = !mig.busy && mig.preview != null, onClick = mig.onExecute, shape = buttonShape) { Text("确认迁移") }
                 }
                 BusyBar(mig.busy)
                 mig.preview?.let { pv ->

@@ -1,5 +1,6 @@
 package yuedu.app
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -51,7 +52,7 @@ fun badgeColors(tone: BadgeTone): Pair<Color, Color> {
         BadgeTone.Neutral -> s.surfaceVariant to s.onSurfaceVariant
         BadgeTone.Accent -> s.primaryContainer to s.onPrimaryContainer
         BadgeTone.Warn -> s.secondaryContainer to s.onSecondaryContainer
-        BadgeTone.Error -> s.error.copy(alpha = 0.13f) to s.error
+        BadgeTone.Error -> s.error.copy(alpha = 0.12f) to s.error
         BadgeTone.Muted -> s.surfaceVariant to s.onSurfaceVariant
     }
 }
@@ -61,7 +62,8 @@ fun StatusBadge(text: String, tone: BadgeTone = BadgeTone.Neutral, modifier: Mod
     val (bg, fg) = badgeColors(tone)
     Box(
         modifier = modifier
-            .background(bg, RoundedCornerShape(6.dp))
+            .clip(RoundedCornerShape(5.dp))
+            .background(bg)
             .padding(horizontal = 6.dp, vertical = 2.dp)
     ) {
         Text(text, color = fg, fontSize = 11.sp, fontWeight = FontWeight.Medium, maxLines = 1)
@@ -76,16 +78,20 @@ fun SectionCard(
     modifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit
 ) {
+    val m = LocalMetrics.current
+    val s = MaterialTheme.colorScheme
+    val desktop = isDesktop()
     val clickableModifier = if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier
     Card(
-        shape = RoundedCornerShape(LocalMetrics.current.radiusCard),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        elevation = CardDefaults.cardElevation(defaultElevation = if (isDesktop()) 1.dp else 2.dp),
+        shape = RoundedCornerShape(m.radiusCard),
+        colors = CardDefaults.cardColors(containerColor = s.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = if (desktop) 1.dp else 0.dp),
+        border = if (desktop) BorderStroke(1.dp, s.outlineVariant) else null,
         modifier = modifier.fillMaxWidth().then(clickableModifier)
     ) {
         if (title != null) {
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 10.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
@@ -96,9 +102,8 @@ fun SectionCard(
                 )
                 action?.invoke(this)
             }
-            HorizontalDivider(thickness = 0.6.dp, color = MaterialTheme.colorScheme.outlineVariant)
         }
-        Column(Modifier.padding(horizontal = 16.dp, vertical = if (title == null) 12.dp else 10.dp)) {
+        Column(Modifier.padding(start = 16.dp, end = 16.dp, top = if (title == null) 14.dp else 0.dp, bottom = 14.dp)) {
             content()
         }
     }
@@ -134,17 +139,14 @@ fun BodyText(text: String, modifier: Modifier = Modifier) {
 @Composable
 fun ChipToggle(label: String, selected: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
     val s = MaterialTheme.colorScheme
+    val shape = RoundedCornerShape(LocalMetrics.current.radiusPill)
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(LocalMetrics.current.radiusPill))
+            .clip(shape)
             .background(if (selected) s.primaryContainer else s.surfaceVariant)
-            .border(
-                if (selected) 1.dp else 0.dp,
-                if (selected) s.primary.copy(alpha = 0.45f) else Color.Transparent,
-                RoundedCornerShape(LocalMetrics.current.radiusPill)
-            )
+            .then(if (selected) Modifier.border(1.dp, s.primary.copy(alpha = 0.30f), shape) else Modifier)
             .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 7.dp)
+            .padding(horizontal = 12.dp, vertical = 6.dp)
     ) {
         Text(
             label,
@@ -188,7 +190,7 @@ fun ProgressBar(fraction: Float, modifier: Modifier = Modifier, height: Dp = 4.d
             .fillMaxWidth()
             .height(height)
             .clip(CircleShape)
-            .background(s.surfaceVariant)
+            .background(s.outlineVariant)
     ) {
         Box(
             Modifier
@@ -209,11 +211,12 @@ fun TopBar(
     modifier: Modifier = Modifier
 ) {
     val m = LocalMetrics.current
+    val desktop = isDesktop()
     Row(
         modifier
             .fillMaxWidth()
             .height(m.barH)
-            .padding(horizontal = if (onBack == null) m.pad else 4.dp),
+            .padding(start = if (onBack == null) 0.dp else 2.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (onBack != null)
@@ -221,7 +224,8 @@ fun TopBar(
         Column(Modifier.weight(1f)) {
             Text(
                 title,
-                style = MaterialTheme.typography.titleMedium,
+                fontSize = if (desktop) 24.sp else 22.sp,
+                lineHeight = if (desktop) 30.sp else 28.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 fontWeight = FontWeight.SemiBold
@@ -255,7 +259,7 @@ fun PanelSheet(
     val s = MaterialTheme.colorScheme
     val m = LocalMetrics.current
     Box(Modifier.fillMaxSize()) {
-        Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.30f)).clickable(onClick = onClose))
+        Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.32f)).clickable(onClick = onClose))
         if (isDesktop()) {
             Column(
                 Modifier
@@ -274,7 +278,7 @@ fun PanelSheet(
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
                     .heightIn(max = 560.dp)
-                    .clip(RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp))
+                    .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
                     .background(s.surface)
             ) {
                 PanelHeader(title, tabs, selectedTab, onTabSelected, onClose)

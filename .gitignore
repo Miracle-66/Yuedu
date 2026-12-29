@@ -23,6 +23,17 @@ release/
 /rebuild/build-logs/tunnel-*
 /rebuild/build-logs/legacy*/
 /rebuild/server/.wrangler/
+
+# 本地私密配置（同步令牌等），永不提交
+.env
+.env.*
+/rebuild/server/.env
+
+# 原生增量包解压目录、归档包与本地示例截图
+/.native-01/
+/Yuedu-Native-01.zip
+/示例.jpg
+/rebuild/build-logs/phone-*-prefs-*.json
 *.exe
 .cxx/
 .externalNativeBuild/

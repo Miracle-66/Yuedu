@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -21,6 +22,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -32,6 +34,7 @@ private const val DAY = 86_400_000L
 @Composable
 fun StatsScreen(shelf: List<ShelfRow>, stats: StatsRepository, device: String, modifier: Modifier = Modifier) {
     val m = LocalMetrics.current
+    val s = MaterialTheme.colorScheme
     val now = System.currentTimeMillis()
     val dayStart = now / DAY * DAY
     val sessions = remember(shelf) { stats.sessions() }
@@ -61,7 +64,7 @@ fun StatsScreen(shelf: List<ShelfRow>, stats: StatsRepository, device: String, m
         TopBar(title = "统计", subtitle = "本机设备：$device")
         InlineHelp("先按本机统计；跨端聚合按会话 ID 合并，等有足够数据再展示。")
         Spacer(Modifier.height(m.gap))
-        Row(horizontalArrangement = Arrangement.spacedBy(m.gap)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(if (isDesktop()) m.gap else 8.dp)) {
             StatCell("今日", duration(today), Modifier.weight(1f))
             StatCell("近七天", duration(week), Modifier.weight(1f))
             StatCell("总计", duration(total), Modifier.weight(1f))
@@ -69,24 +72,32 @@ fun StatsScreen(shelf: List<ShelfRow>, stats: StatsRepository, device: String, m
         Spacer(Modifier.height(m.gap))
         SectionCard(title = "近七天") {
             Row(
-                Modifier.fillMaxWidth().height(96.dp),
+                Modifier.fillMaxWidth().height(100.dp).padding(top = 6.dp),
                 verticalAlignment = Alignment.Bottom,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                days.forEach { (from, ms) ->
+                days.forEachIndexed { idx, (from, ms) ->
+                    val isToday = idx == days.lastIndex
                     Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
                         Box(
                             Modifier
                                 .fillMaxWidth()
-                                .height((96f * ms / peak).dp.coerceAtLeast(3.dp))
-                                .clip(RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp))
-                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.55f))
+                                .height((82f * ms / peak).dp.coerceAtLeast(3.dp))
+                                .clip(RoundedCornerShape(topStart = 5.dp, topEnd = 5.dp, bottomStart = 2.dp, bottomEnd = 2.dp))
+                                .background(
+                                    when {
+                                        ms <= 0 -> s.outlineVariant.copy(alpha = .7f)
+                                        isToday -> s.primary
+                                        else -> s.primary.copy(alpha = .32f)
+                                    }
+                                )
                         ) {}
-                        Spacer(Modifier.height(4.dp))
+                        Spacer(Modifier.height(5.dp))
                         Text(
                             dateText(from).takeLast(5),
                             fontSize = 10.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = if (isToday) s.onSurface else s.onSurfaceVariant,
+                            fontWeight = if (isToday) FontWeight.Medium else FontWeight.Normal
                         )
                     }
                 }
@@ -95,9 +106,10 @@ fun StatsScreen(shelf: List<ShelfRow>, stats: StatsRepository, device: String, m
         Spacer(Modifier.height(m.gap))
         SectionCard(title = "按书") {
             if (byBook.isEmpty()) InlineHelp("还没有阅读记录，翻开一本书即开始计时。")
-            byBook.forEach { (book, ms, count) ->
+            byBook.forEachIndexed { idx, (book, ms, count) ->
+                if (idx > 0) HorizontalDivider(color = s.outlineVariant.copy(alpha = .6f))
                 Row(
-                    Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                    Modifier.fillMaxWidth().padding(vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
@@ -111,12 +123,13 @@ fun StatsScreen(shelf: List<ShelfRow>, stats: StatsRepository, device: String, m
                     Text(
                         duration(ms),
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary
+                        fontWeight = FontWeight.Medium,
+                        color = s.primary
                     )
                     Text(
                         " · $count 段",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = s.onSurfaceVariant
                     )
                 }
             }
@@ -133,6 +146,12 @@ private fun StatCell(label: String, value: String, modifier: Modifier = Modifier
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
         Spacer(Modifier.height(4.dp))
-        Text(value, style = MaterialTheme.typography.titleMedium)
+        Text(
+            value,
+            fontSize = if (isDesktop()) 20.sp else 16.sp,
+            lineHeight = if (isDesktop()) 26.sp else 21.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1
+        )
     }
 }

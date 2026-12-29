@@ -8,7 +8,8 @@ import androidx.compose.ui.graphics.Color
 // Colour only - never part of the layout cache key and never part of edition identity.
 @Immutable
 enum class ReadTheme(val label: String, val bg: Color, val fg: Color, val night: Boolean) {
-    Paper("纸页", Color(0xFFFAF7F2), Color(0xFF22201D), false),
+    Paper("纸白", Color(0xFFFBFAF6), Color(0xFF292924), false),
+    Mist("雾蓝", Color(0xFFE4EEF3), Color(0xFF293B44), false),
     White("纯白", Color(0xFFFFFFFF), Color(0xFF000000), false),
     Sepia("米黄", Color(0xFFE9D8BC), Color(0xFF594429), false),
     Green("护眼", Color(0xFFC5E7CF), Color(0xFF364E3E), false),

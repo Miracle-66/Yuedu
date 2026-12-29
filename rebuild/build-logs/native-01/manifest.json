@@ -1,0 +1,317 @@
+[
+  {
+    "path": "rebuild/app/build.gradle.kts",
+    "before": "b65cfdc380803d2be4027534ad9904407473d60aeb499c0c2511543407908aeb",
+    "after": "71d74e269256c30f749f606245afcb7f52b044017fc3aa344fc9ab4eb2c5835b"
+  },
+  {
+    "path": "rebuild/app/src/androidMain/kotlin/ReaderWindow.kt",
+    "before": null,
+    "after": "6f688746d893df20427a555e5d3fef33f811abb4e60f6bd7c7e69af002bd37c4"
+  },
+  {
+    "path": "rebuild/app/src/commonMain/composeResources/drawable/ic_add.xml",
+    "before": null,
+    "after": "205dbce34b8cb8d6c5d12397465857ac978c15a1f1352654c61df55e4222d4bb"
+  },
+  {
+    "path": "rebuild/app/src/commonMain/composeResources/drawable/ic_adjust.xml",
+    "before": null,
+    "after": "7d527f4fcf8520df781075a685807856a1de57e12940195de2d81647ea2e0253"
+  },
+  {
+    "path": "rebuild/app/src/commonMain/composeResources/drawable/ic_back.xml",
+    "before": null,
+    "after": "94620db110fdf2cf7773efd7977f1b7f0ce519cb1a602b2b96c2dab02b069821"
+  },
+  {
+    "path": "rebuild/app/src/commonMain/composeResources/drawable/ic_bookmark.xml",
+    "before": null,
+    "after": "0eefcdd550157b5562632c130e21653435b7b7064a7b1cb277040deabab097d0"
+  },
+  {
+    "path": "rebuild/app/src/commonMain/composeResources/drawable/ic_check.xml",
+    "before": null,
+    "after": "e555f748470e163c8050334ba3e029d0f8f8c17269459c44ab844340fc514a7a"
+  },
+  {
+    "path": "rebuild/app/src/commonMain/composeResources/drawable/ic_close.xml",
+    "before": null,
+    "after": "9d0e94e5e943464cf59fc44bbad8135044031e4de19a8282991a4f4d0fb51576"
+  },
+  {
+    "path": "rebuild/app/src/commonMain/composeResources/drawable/ic_download.xml",
+    "before": null,
+    "after": "1755ea48c813ff11840647897052ebb6d3a99d5831e5d5a223f7fe71be4f321a"
+  },
+  {
+    "path": "rebuild/app/src/commonMain/composeResources/drawable/ic_exitfull.xml",
+    "before": null,
+    "after": "004cf5cf6d02ddbcd0f3bed587b8727d38b220b413aaa8fd9b5580029a26d04a"
+  },
+  {
+    "path": "rebuild/app/src/commonMain/composeResources/drawable/ic_full.xml",
+    "before": null,
+    "after": "668f636c033b044a34c3fe89d108337e48270c81c2d892f71bd09620c7503c77"
+  },
+  {
+    "path": "rebuild/app/src/commonMain/composeResources/drawable/ic_grid.xml",
+    "before": null,
+    "after": "a633cd4e6693e54eacaf0bb3d490ecbb8103b142d8dc59bda9ddbcf75cc14fff"
+  },
+  {
+    "path": "rebuild/app/src/commonMain/composeResources/drawable/ic_heart.xml",
+    "before": null,
+    "after": "bf2861a28137d3cd470dec2b1b183630605dea2a13642522772333c897412467"
+  },
+  {
+    "path": "rebuild/app/src/commonMain/composeResources/drawable/ic_import.xml",
+    "before": null,
+    "after": "f765be0466bfe08bcfad4f615d2155cab4d8bdb483053086d82e27f9ebc81622"
+  },
+  {
+    "path": "rebuild/app/src/commonMain/composeResources/drawable/ic_list.xml",
+    "before": null,
+    "after": "4d8d11dce1565db2f418e5f3c0e03d773c3128f68b9deb25c2ecfb695177ce43"
+  },
+  {
+    "path": "rebuild/app/src/commonMain/composeResources/drawable/ic_minus.xml",
+    "before": null,
+    "after": "36e3eaa0aafbf79df51e4d16c516de740f647fbbcaed1d143a92c162cb916062"
+  },
+  {
+    "path": "rebuild/app/src/commonMain/composeResources/drawable/ic_moon.xml",
+    "before": null,
+    "after": "a78fa51309cb13ecf66177297663cd59510888fa0b72e92969edebea04519cfd"
+  },
+  {
+    "path": "rebuild/app/src/commonMain/composeResources/drawable/ic_more.xml",
+    "before": null,
+    "after": "337b60dba65a079329bb43ecaa3ec4cf9facf1c0e86ce606ffa1eb0f1180c360"
+  },
+  {
+    "path": "rebuild/app/src/commonMain/composeResources/drawable/ic_next.xml",
+    "before": null,
+    "after": "ebec82f809d37bfe2adce79744c0b2082cfa71fd44da5e5080901bbea7ec6068"
+  },
+  {
+    "path": "rebuild/app/src/commonMain/composeResources/drawable/ic_palette.xml",
+    "before": null,
+    "after": "2ebecec1b9ad370cc3d0a6ef4636e53c9cb9d1d42a925b56d6f37516eabcb06c"
+  },
+  {
+    "path": "rebuild/app/src/commonMain/composeResources/drawable/ic_pause.xml",
+    "before": null,
+    "after": "2a84d15fdb0b4050f72fb5e7dfcbb4cbafbfeccf49a5d15720b72610e09566c8"
+  },
+  {
+    "path": "rebuild/app/src/commonMain/composeResources/drawable/ic_play.xml",
+    "before": null,
+    "after": "4805b0bb59945325586c2f11a40afb80e4000a143719824b5d6c992fe8dd0c02"
+  },
+  {
+    "path": "rebuild/app/src/commonMain/composeResources/drawable/ic_prev.xml",
+    "before": null,
+    "after": "f10af6ed9095d7ea237ac19f4382094fc02c3b77064c59fc2aa4c79e47830579"
+  },
+  {
+    "path": "rebuild/app/src/commonMain/composeResources/drawable/ic_reverse.xml",
+    "before": null,
+    "after": "04bf1f8cb769033452040b0c91b0574d0ef5be40c202f581006dbe539ec63328"
+  },
+  {
+    "path": "rebuild/app/src/commonMain/composeResources/drawable/ic_search.xml",
+    "before": null,
+    "after": "fc119d990d811ce2f1aba470f18ca9dfe209dc0b38c959b50b24eb6ed5100983"
+  },
+  {
+    "path": "rebuild/app/src/commonMain/composeResources/drawable/ic_settings.xml",
+    "before": null,
+    "after": "43266029bb8eae547d92c61cfd7810d4526e0992c3ae39a4f9569489da9d38ec"
+  },
+  {
+    "path": "rebuild/app/src/commonMain/composeResources/drawable/ic_shelf.xml",
+    "before": null,
+    "after": "17eda1393d192b34c82e8920e6f2c76418124f35c5ae3b3ec03f6d378d1e952c"
+  },
+  {
+    "path": "rebuild/app/src/commonMain/composeResources/drawable/ic_skipback.xml",
+    "before": null,
+    "after": "55f6190864215300806b914940536e45b14e720a7e11b41f33711a021ac32a19"
+  },
+  {
+    "path": "rebuild/app/src/commonMain/composeResources/drawable/ic_skipforward.xml",
+    "before": null,
+    "after": "d272a1df09a0e4e23b7c811e521b06b0403b8d091e3188a855f99b85dc921ebc"
+  },
+  {
+    "path": "rebuild/app/src/commonMain/composeResources/drawable/ic_sort.xml",
+    "before": null,
+    "after": "67b90eaa348e4881a2e96273e96ef1309879964b81fc0cd24fd95f5250021832"
+  },
+  {
+    "path": "rebuild/app/src/commonMain/composeResources/drawable/ic_stats.xml",
+    "before": null,
+    "after": "a4e066440aa60f21e62ed593c2ea1ccfba4a33ab98ab45983388abfb3c13b635"
+  },
+  {
+    "path": "rebuild/app/src/commonMain/composeResources/drawable/ic_sun.xml",
+    "before": null,
+    "after": "9ab6f4618642cf291ff5ed2d2f2de5b482acc5f316536cc2e981d74dee960a02"
+  },
+  {
+    "path": "rebuild/app/src/commonMain/composeResources/drawable/ic_sync.xml",
+    "before": null,
+    "after": "90d299341c476a9cd9fabd0c8685cc3f8b2385e716f136edcb1b29ba79206abd"
+  },
+  {
+    "path": "rebuild/app/src/commonMain/composeResources/drawable/ic_toc.xml",
+    "before": null,
+    "after": "0680f1c89d866b51c2149682e88276a07d974c8f15ece34450841acb81444a03"
+  },
+  {
+    "path": "rebuild/app/src/commonMain/composeResources/drawable/ic_trash.xml",
+    "before": null,
+    "after": "50d4c7626190459b81381d2f6f30eb75c14e0ed52a860e143f486b838c930612"
+  },
+  {
+    "path": "rebuild/app/src/commonMain/composeResources/drawable/ic_type.xml",
+    "before": null,
+    "after": "9289c75addce3cf833beee97892eb7856d131536952b8da54f256c72ee00812a"
+  },
+  {
+    "path": "rebuild/app/src/commonMain/composeResources/drawable/yup0.jpg",
+    "before": null,
+    "after": "518ed876472a79c05b3d2d3c8d8923eee08b1a274cc1fcac25c5f9a71867e975"
+  },
+  {
+    "path": "rebuild/app/src/commonMain/composeResources/drawable/yup11.jpg",
+    "before": null,
+    "after": "162ed8424d059776caf6b9ddca9b04cc56cec698cc47924d3ed6b9b1e6cf3d18"
+  },
+  {
+    "path": "rebuild/app/src/commonMain/composeResources/drawable/yup12.jpg",
+    "before": null,
+    "after": "0ee6ae9267475d49d4469a23b43f703f77db8a43cc5adecf59e43604a28463ae"
+  },
+  {
+    "path": "rebuild/app/src/commonMain/composeResources/drawable/yup14.jpg",
+    "before": null,
+    "after": "17fc7c3ce3b50949168f76b91b92f064ec9ae5276bf6ddbc246a8753119bb749"
+  },
+  {
+    "path": "rebuild/app/src/commonMain/composeResources/drawable/yup15.jpg",
+    "before": null,
+    "after": "b823dfc7c5e0a4e20d94b59f98abbe4b21f57a1ab1651c1ac5970a376f430431"
+  },
+  {
+    "path": "rebuild/app/src/commonMain/composeResources/drawable/yup16.jpg",
+    "before": null,
+    "after": "5634c1266bcd72ffb8c95ae7b0499d370eca5dcc2a5b61d7d66f3caba37b2909"
+  },
+  {
+    "path": "rebuild/app/src/commonMain/composeResources/drawable/yup2.jpg",
+    "before": null,
+    "after": "b327ebbea115e8c294b8a71122e9aa204f72c6e8dc89d113c0fed65703487c6c"
+  },
+  {
+    "path": "rebuild/app/src/commonMain/composeResources/drawable/yup3.jpg",
+    "before": null,
+    "after": "391cf32e974e4f57083ef89e4daea49228f8f3ea224eabfcfb53a98dcfa3898a"
+  },
+  {
+    "path": "rebuild/app/src/commonMain/composeResources/drawable/yup4.jpg",
+    "before": null,
+    "after": "e8f0eaa6283f8e09ff12f30aa4826409dab16b41f19ffcac542306175e6ae741"
+  },
+  {
+    "path": "rebuild/app/src/commonMain/composeResources/drawable/yup6.jpg",
+    "before": null,
+    "after": "54fe9e7cbf8dcf8f99ac43d7d2c1d113246c5125ce3642a1153c6066895700e0"
+  },
+  {
+    "path": "rebuild/app/src/commonMain/composeResources/drawable/yup7.jpg",
+    "before": null,
+    "after": "0a95b7148314a7e4dcf0e39a3b2945b7a0d8129657eec9e8f6b94f751fcc17c7"
+  },
+  {
+    "path": "rebuild/app/src/commonMain/composeResources/drawable/yup8.jpg",
+    "before": null,
+    "after": "3aba291ce24b65a1df9bcbb655588bab93f0932f8ea7f529448cd4aa43bb776e"
+  },
+  {
+    "path": "rebuild/app/src/commonMain/composeResources/drawable/yup9.jpg",
+    "before": null,
+    "after": "822f515ac78fb0709b092c7bc7e3c608ed9f9087268c7ab228ddc85f5e5ee64f"
+  },
+  {
+    "path": "rebuild/app/src/desktopMain/kotlin/Main.kt",
+    "before": "a0ad7546304a8b3c5039bcb63b6cbdc8b9b5d4d18585b5f751597cfe5d23ba42",
+    "after": "42862b390c4bb8f36284bd5b9125a7ab52bf21df1919a1429e635be98a76bd3f"
+  },
+  {
+    "path": "rebuild/app/src/desktopTest/kotlin/ReaderRenderTest.kt",
+    "before": null,
+    "after": "5c8a6e9958c4f9090ccec426ac10b132915f848d3358be9ed9c583cb952cd4af"
+  },
+  {
+    "path": "rebuild/app/src/desktopTest/kotlin/ReaderTest.kt",
+    "before": null,
+    "after": "2e856d3c3178c6d10e6a24c0402cf8b3013bd553aee640b95922981abc959034"
+  },
+  {
+    "path": "rebuild/app/src/jvmShared/kotlin/App.kt",
+    "before": "0cce651261cc45dacbb7f74120703821de0ffa7cbe776611d1af86406aa67f5b",
+    "after": "6f3f9d54ba556bb3cabdc2497728f653e27b253cd500a3cd7f14b81dc9d6711d"
+  },
+  {
+    "path": "rebuild/app/src/jvmShared/kotlin/Icons.kt",
+    "before": "6f818c38b365e185d45f30d4a234a6215beb84bedf7124944bba99a2fb350842",
+    "after": "45093581704fa325e40fb9294725f2efafffbb76ee94d2567bf64f20685905cf"
+  },
+  {
+    "path": "rebuild/app/src/jvmShared/kotlin/Metrics.kt",
+    "before": "03a0f18947e7aa2b6cea694077b10b2a1f557ef6bcf767b19407897c0b88236c",
+    "after": "b54ba486a4c9ad982ba26712246720fc13963826e58840bbf39c641b67248ff2"
+  },
+  {
+    "path": "rebuild/app/src/jvmShared/kotlin/PageRanges.kt",
+    "before": null,
+    "after": "15b670cc66e848fa0a21dd188420067ea395389e7b4f9d7d2a17aacc34cd7a24"
+  },
+  {
+    "path": "rebuild/app/src/jvmShared/kotlin/ReadTheme.kt",
+    "before": "fd26f6a3970d29b2e59c26e99d46dffc25301477f045b7d9b25bdc09a4c9b727",
+    "after": "c5c768cb90da8e1cc91af0eb0623dfeaa49fc30193f84a9536c686420f509fb7"
+  },
+  {
+    "path": "rebuild/app/src/jvmShared/kotlin/Reader.kt",
+    "before": "a37817b6d92df1f4a16a8ebe07492509385f63ada78790cf20fe1b7a260586fc",
+    "after": "e7a1ad6bc1a70c95771422018a062c028429368460028e52174d659484635bdd"
+  },
+  {
+    "path": "rebuild/app/src/jvmShared/kotlin/ReaderLayout.kt",
+    "before": null,
+    "after": "2eb95053750b354d349b0ad7263997282ecad5ebb1bdd3b0d1a151ea5e51a962"
+  },
+  {
+    "path": "rebuild/app/src/jvmShared/kotlin/ReaderTools.kt",
+    "before": null,
+    "after": "4c335c8a41bdedf23eda5a005d00d701ed1468ee1001dbeb2b0aa873acbdbf6b"
+  },
+  {
+    "path": "rebuild/app/src/jvmShared/kotlin/SettingsScreen.kt",
+    "before": "35046f2cac4041118d4d77dd5b6ca4a98994c0d7eb1f008ec97ae5287e4b853f",
+    "after": "69a5700fec6e86d47f7e64cf8f20493cf4fecccdba79ca5ff518cc66aa9338a0"
+  },
+  {
+    "path": "rebuild/app/src/jvmShared/kotlin/ShelfScreen.kt",
+    "before": "601b1ef8ff01c065d29b6875779156f6176f25f1749737d2b3dd92a1ebcc002f",
+    "after": "6025d1445fc3366dff52d15938f05a5ff1c5ff60271a74b2654987d048fc46ea"
+  },
+  {
+    "path": "rebuild/app/src/jvmShared/kotlin/Theme.kt",
+    "before": "8ef95ab00686da153f1529b0b9b561f811040ef4849bf5452f6724f3f7849603",
+    "after": "50a50e731193bc8006bf474d341af64e3ee13fbd8d86372c276a1a898fe6ae24"
+  }
+]
