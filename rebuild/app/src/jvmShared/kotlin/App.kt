@@ -63,7 +63,9 @@ import yuedu.RuleStore
 import yuedu.ShelfRow
 import yuedu.StatsRepository
 import yuedu.State
-import yuedu.Sync
+import androidx.compose.runtime.DisposableEffect
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ensureActive
 import yuedu.migrateLegacyJournal
 import yuedu.readBookMeta
 
@@ -86,6 +88,7 @@ data class Prefs(
     val typeface: Int = 0, val bold: Boolean = false, val tracking: Float = 0f,
     val paragraph: Int = 4, val indentSize: Int = 2, val justify: Boolean = true,
     val tapPages: Boolean = true, val chapterSeek: Boolean = true, val autoSeconds: Int = 30,
+    val volumeKeys: Boolean = false,
     val dayTheme: String = "Paper", val layoutRev: Int = 0
 )
 
@@ -109,9 +112,12 @@ private fun loadPrefs(dir: File, platform: Platform): Prefs {
     return p
 }
 
-private fun savePrefs(dir: File, p: Prefs) {
-    runCatching { File(dir, "prefs.json").writeText(gson.toJson(p)) }
-}
+private fun savePrefs(dir: File, p: Prefs) = runCatching {
+    val tmp=File(dir,"prefs.json.tmp")
+    tmp.writeText(gson.toJson(p))
+    java.nio.file.Files.move(tmp.toPath(),File(dir,"prefs.json").toPath(),
+        java.nio.file.StandardCopyOption.ATOMIC_MOVE,java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+}.isSuccess
 
 enum class Tab { Shelf, Stats, Settings }
 
@@ -121,7 +127,7 @@ fun App(
     dir: File,
     device: String,
     legacyDir: File? = null,
-    version: String = "0.12",
+    version: String = "0.13",
     pick: Picker,
     pickLegacy: (((File) -> Unit) -> Unit)? = null
 ) {
@@ -142,6 +148,8 @@ fun App(
     var currentJournal by remember { mutableStateOf<Journal?>(null) }
     var pendingConfirm by remember { mutableStateOf<Triple<String, () -> InputStream, Pair<String, String>>?>(null) }
     var refreshing by remember { mutableStateOf(false) }
+    var removal by remember { mutableStateOf<Pair<ShelfRow,Boolean>?>(null) }
+    var syncRevision by remember { mutableStateOf(0) }
     var lanMode by remember { mutableStateOf("") }
     var lanRev by remember { mutableStateOf(0) }
     var lanHost by remember { mutableStateOf<LanHost?>(null) }
@@ -156,10 +164,41 @@ fun App(
     fun profile() = if (url.isBlank()) "offline" else "$url|personal"
     fun touch() { lastInteraction = System.currentTimeMillis() }
     val shelf = remember(updated) { repo.shelf() }
-    val meta = remember(updated, url, screen, busy) { if (screen == "read") emptyMap() else readBookMeta(repo.db, profile()) }
-    val rules = remember(current?.editionId, updated) { store.load(current?.editionId) }
-    val chapters = remember(current?.editionId, rules) {
-        current?.let { repo.chapters(it.editionId, rules.chapterKey()) } ?: emptyList()
+    val meta = remember(updated, url, screen, busy,syncRevision) { if (screen == "read") emptyMap() else readBookMeta(repo.db, profile()) }
+    val coordinator=remember(url,token) {
+        val ep=runCatching { Endpoint(url,token,"personal") }.getOrNull()
+        ep?.let { endpoint -> SyncCoordinator(scope,holder,endpoint) { journal,error ->
+            if(currentJournal===journal && profile()==endpoint.profile){
+                syncState=journal.state
+                syncError=error
+                if(screen=="settings") message=when {
+                    error!=null -> "同步失败：$error"
+                    journal.state.conflict!=null -> "进度冲突，请打开本书处理"
+                    journal.state.dirty -> "本机已保存，待上传"
+                    else -> "本书已同步"
+                }
+            }
+            syncRevision++
+        } }
+    }
+    DisposableEffect(coordinator){onDispose { coordinator?.close() }}
+    var ruleRevision by remember { mutableStateOf(0) }
+    val rules = remember(current?.editionId, ruleRevision) { store.load(current?.editionId) }
+    val edition=current?.editionId
+    var chapters by remember(edition,rules) { mutableStateOf(emptyList<yuedu.ChapterRow>()) }
+    var chaptersLoading by remember(edition,rules) { mutableStateOf(false) }
+    LaunchedEffect(edition,rules,screen) {
+        if(edition==null || screen!="read"){ chaptersLoading=false; return@LaunchedEffect }
+        chaptersLoading=true
+        try {
+            chapters=withContext(Dispatchers.IO){
+                val key=rules.chapterKey()
+                if(!repo.chapterIndexed(edition,key)) repo.rebuildChapters(edition,rules){ensureActive()}
+                repo.chapters(edition,key)
+            }
+        } catch(e:CancellationException){throw e}
+          catch(e:Exception){message="章节索引失败：${e.message}"}
+        finally { chaptersLoading=false }
     }
     val bf = remember(current?.editionId, updated) { current?.let { repo.open(it.editionId) } }
     val marks = remember(current?.editionId, updated) {
@@ -174,8 +213,8 @@ fun App(
         val mm = meta[row.bookId] ?: return@mapNotNull null
         when {
             mm.conflict -> row.title to "冲突"
-            mm.pending -> row.title to "等待上传"
-            mm.dirty -> row.title to "本机已保存"
+            mm.pending -> row.title to "待确认"
+            mm.dirty -> row.title to if(url.isBlank()) "仅本机" else "待上传"
             else -> null
         }
     }
@@ -195,7 +234,7 @@ fun App(
                     repo.importTxt(open, name, rules = store.load(), confirm = { _, _ -> confirmed })
                 }
                 println("YueduDiag import name=$name ms=${(System.nanoTime() - t0) / 1_000_000} bytes=${res.bytes} units=${res.units} reused=${res.reused}")
-                message = if (res.reused) "已在书架：${res.edition.take(15)}" else "导入完成：$name（${res.units} 单位）"
+                message = if(res.repaired) "已修复本机副本：$name" else if (res.reused) "已在书架：${res.edition.take(15)}" else "导入完成：$name（${res.units} 单位）"
                 updated++
             } catch (e: NeedsConfirmation) {
                 pendingConfirm = Triple(name, open, e.sample to e.encoding)
@@ -251,18 +290,11 @@ fun App(
     fun openBook(row: ShelfRow) {
         val t0 = System.nanoTime()
         if (busy) { message="正在处理，请稍后打开";return }
-        if (refreshing) { message="正在刷新进度，请稍后再打开";return }
         if (row.path == null) { message = "缺少本机正文，请重新导入"; return }
         message = ""
         syncError = null
         runCatching {
             if (legacyDir != null) migrateLegacyJournal(repo, legacyDir, profile(), row.editionId)
-            val snap = store.load(row.editionId)
-            val key = snap.chapterKey()
-            if (!repo.chapterIndexed(row.editionId, key)) {
-                repo.rebuildChapters(row.editionId, snap)
-                println("YueduDiag chapters rebuilt edition=${row.editionId.take(12)} n=${repo.chapters(row.editionId, key).size}")
-            }
             val j = holder.open(profile(), row.editionId, row.units)
             currentJournal = j
             syncState = j.state
@@ -275,29 +307,20 @@ fun App(
 
     fun change(f: (State) -> State) {
         val j = currentJournal ?: return
-        runCatching { syncState = j.change(f) }.onFailure { message = "保存失败：${it.message}" }
+        runCatching {
+            syncState = j.change(f)
+            if(j.state.dirty) coordinator?.request(j)
+        }.onFailure { syncError = "进度保存失败：${it.message}" }
     }
 
     fun doSync() {
-        val row = current ?: return
-        if (refreshing) { message = "正在刷新进度，请稍后再同步"; return }
+        val j=currentJournal ?: return
         if (url.isBlank()) { message = "未配置服务地址：offline 空间只保存本地"; return }
         if (token.isBlank()) { message = "请先在设置填写令牌"; return }
-        busy = true; message = ""; syncError = null
-        scope.launch {
-            try {
-                val j = holder.open(profile(), row.editionId, row.units)
-                val endpoint=Endpoint(url,token,"personal")
-                withContext(Dispatchers.IO) { holder.sync(j,endpoint) }
-                syncState = j.state
-            } catch (e: Exception) {
-                syncState = holder.open(profile(), row.editionId, row.units).state
-                syncError = e.message
-                message = "同步失败：${e.message}"
-            } finally {
-                busy = false
-            }
-        }
+        if(coordinator==null){message="请检查同步配置";return}
+        if(j.state.conflict!=null){message="请先打开本书处理冲突";return}
+        message="正在同步本书"; syncError=null
+        coordinator.request(j,now=true,manual=true)
     }
 
     fun verifyConnection() {
@@ -325,8 +348,12 @@ fun App(
         refreshing = true; message = ""
         val t0 = System.nanoTime()
         scope.launch {
+            val ui=coroutineContext
             var changed = 0
             var conflicts = 0
+            var pending=0
+            var dirty=0
+            var skipped=0
             var failed = 0
             var total = 0
             var firstError: String? = null
@@ -336,33 +363,34 @@ fun App(
                 total = rows.size
                 withContext(Dispatchers.IO) {
                     for (row in rows) {
-                        if (row.units <= 0) continue
+                        kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                        if (row.units <= 0) {skipped++;continue}
                         try {
-                            val j = holder.open(profile(), row.editionId, row.units)
+                            val j = holder.open(ep.profile, row.editionId, row.units)
                             val before = j.state
-                            Sync(j, ep, device).pull()
+                            if(before.pending!=null) {pending++;skipped++;continue}
+                            holder.sync(j,ep,readOnly=true)
                             val after = j.state
                             if (after.conflict != null) conflicts++
-                            else if (after.pos != before.pos || after.rev != before.rev) changed++
-                        } catch (e: Exception) {
+                            else if(after.pending!=null) pending++
+                            else if(after.dirty) dirty++
+                            if (after.pos != before.pos || after.rev != before.rev) changed++
+                            withContext(ui.minusKey(kotlinx.coroutines.Job)) { if(currentJournal===j) syncState=j.state }
+                        } catch(e:CancellationException){throw e} catch (e: Exception) {
                             failed++
                             if (firstError == null) firstError = e.message ?: "网络错误"
                         }
                     }
                 }
-            } catch (e: Exception) {
+            } catch(e:CancellationException){throw e} catch (e: Exception) {
                 failed++; firstError = e.message
             } finally {
                 refreshing = false
-                updated++
+                syncRevision++
             }
             println("YueduDiag refresh n=$total changed=$changed conflicts=$conflicts failed=$failed ms=${(System.nanoTime() - t0) / 1_000_000}")
-            message = when {
-                failed > 0 -> "刷新失败：${firstError ?: "未知错误"}" + if (changed > 0) "（$changed 本有更新）" else ""
-                conflicts > 0 -> "已刷新：$conflicts 本冲突待处理"
-                changed > 0 -> "已刷新进度：$changed 本有更新"
-                else -> "已刷新：进度已是最新"
-            }
+            message="共 $total 本，更新 $changed，跳过 $skipped；待传 $dirty，待确认 $pending，冲突 $conflicts，失败 $failed" +
+                (firstError?.let { "：$it" } ?: "")
         }
     }
 
@@ -406,6 +434,23 @@ fun App(
     }
 
     val windowInfo=androidx.compose.ui.platform.LocalWindowInfo.current
+    val focused=windowInfo.isWindowFocused
+    LaunchedEffect(focused,screen,currentJournal,coordinator){
+        val j=currentJournal ?: return@LaunchedEffect
+        if((focused && screen=="read") || j.state.dirty || j.state.pending!=null)
+            coordinator?.request(j,now=true)
+    }
+    LaunchedEffect(focused,coordinator) {
+        val sync=coordinator ?: return@LaunchedEffect
+        if(!focused) return@LaunchedEffect
+        val key=profile()
+        val queue=withContext(Dispatchers.IO){
+            val metaByBook=readBookMeta(repo.db,key)
+            repo.shelf().filter { row -> metaByBook[row.bookId]?.let { it.pending || it.dirty }==true }
+                .mapNotNull { row -> runCatching { holder.open(key,row.editionId,row.units) }.getOrNull() }
+        }
+        queue.filter { it!==currentJournal && (it.state.pending!=null || it.state.dirty) }.forEach { sync.request(it,now=true) }
+    }
     LaunchedEffect(screen, current?.editionId) {
         if (screen == "read" && current != null) {
             val id=current!!.bookId
@@ -435,14 +480,8 @@ fun App(
                 message = message,
                 onImport = { doPick() },
                 onOpen = { openBook(it) },
-                onRemoveCopy = { row ->
-                    runCatching { repo.removeLocalCopy(row.editionId); updated++ }
-                        .onFailure { message = "移除失败：${it.message}" }
-                },
-                onRemoveShelf = { row ->
-                    runCatching { repo.removeFromShelf(row.bookId); updated++ }
-                        .onFailure { message = "移除失败：${it.message}" }
-                },
+                onRemoveCopy = { row -> removal=row to false },
+                onRemoveShelf = { row -> removal=row to true },
                 refreshing = refreshing,
                 onRefresh = { refreshProgress() },
                 onLanSend = { lanOpenSend() },
@@ -460,9 +499,8 @@ fun App(
                     runCatching {
                         val target = if (perBook) current?.editionId else null
                         store.commit(json, target)
-                        if (target != null) repo.rebuildChapters(target, store.load(target))
-                        else repo.shelf().forEach { repo.rebuildChapters(it.editionId, store.load(it.editionId)) }
-                        message = "规则已保存"; updated++
+                        ruleRevision++
+                        message = "规则已保存"
                     }.onFailure { message = "保存失败：${it.message}" }
                 },
                 onBack = { screen = "settings" }
@@ -471,11 +509,18 @@ fun App(
                 prefs = prefs,
                 onPrefs = { prefs = it; savePrefs(dir, it) },
                 url = url,
-                onUrl = { value -> url = value; prefs = prefs.copy(url = value); savePrefs(dir, prefs) },
                 token = token,
-                onToken = { value -> token = value; prefs = prefs.copy(token = value); savePrefs(dir, prefs) },
+                onSaveSync = { root,secret ->
+                    val next=prefs.copy(url=root,token=secret)
+                    if(savePrefs(dir,next)) {
+                        coordinator?.close()
+                        url=root;token=secret;prefs=next
+                        current=null; currentJournal=null; syncState=null; syncError=null
+                        message="同步配置已保存，请重新打开书籍"
+                    } else message="配置保存失败，已保留原配置"
+                },
                 device = device,
-                busy = busy,
+                busy = busy || refreshing,
                 message = message,
                 waiting = waiting,
                 onVerify = { verifyConnection() },
@@ -526,10 +571,11 @@ fun App(
                         },
                         onBookmark = { p ->
                             runCatching {
-                                if(marks.none { it.first==p }) {
+                                val existing=repo.bookmarks(row.editionId).firstOrNull { it.pos.toInt()==p }
+                                if(existing==null) {
                                     repo.addBookmark(row.editionId,p,chapters.lastOrNull {it.start<=p}?.title ?: "位置 $p")
-                                    updated++
-                                }
+                                } else repo.deleteBookmark(existing.id)
+                                updated++
                             }
                                 .onFailure { message = "书签失败：${it.message}" }
                         },
@@ -538,10 +584,11 @@ fun App(
                         state = st,
                         offline = url.isBlank(),
                         busy = busy,
-                        syncError = message.ifBlank { syncError.orEmpty() }.ifBlank { null },
+                        syncError = syncError,
                         onBack = { screen = "shelf" },
                         onSync = { doSync() },
-                        onChoose = { keep -> st?.conflict?.let { c -> touch(); change { it.choose(c, keep) } } }
+                        onChoose = { keep -> st?.conflict?.let { c -> touch(); change { it.choose(c, keep) }; if(keep) doSync() } },
+                        chaptersLoading = chaptersLoading
                     )
                 }
             } else if (platform == Platform.Android) {
@@ -551,6 +598,30 @@ fun App(
             }
         }
 
+        removal?.let { (row,entire) ->
+            AlertDialog(onDismissRequest={removal=null},title={Text(if(entire) "删除本机书籍及记录？" else "移除本机正文？")},
+                text={Text("《${row.title}》\n" + if(entire) "将删除所有本机版本、书签、统计及各空间进度，包括未上传的记录。不删除云端进度。" else "保留书架、书签和进度。恢复阅读需要重新导入原 TXT 或接收正文。")},
+                dismissButton={TextButton({removal=null}){Text("取消")}},
+                confirmButton={TextButton({
+                    removal=null
+                    if(busy || refreshing) message="请等待当前操作结束" else {
+                        busy=true
+                        scope.launch {
+                            try {
+                                if(entire) statsRepo.finishBook(row.bookId)
+                                withContext(Dispatchers.IO){
+                                    if(entire) repo.removeFromShelf(row.bookId) else repo.removeLocalCopy(row.editionId)
+                                }
+                                if(current?.bookId==row.bookId){current=null;currentJournal=null;syncState=null;syncError=null}
+                                if(entire){prefs=prefs.copy(favorites=prefs.favorites-row.bookId);savePrefs(dir,prefs)}
+                                updated++;message=if(entire) "已删除本机书籍及记录" else "已移除本机正文"
+                            } catch(e:CancellationException){throw e}
+                              catch(e:Exception){message="移除失败：${e.message}"}
+                            finally {busy=false}
+                        }
+                    }
+                },enabled=!busy && !refreshing){Text(if(entire) "确认删除" else "确认移除")}})
+        }
         pendingConfirm?.let { (name, open, pair) ->
             val (sample, encoding) = pair
             AlertDialog(

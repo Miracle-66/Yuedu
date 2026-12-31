@@ -11,10 +11,11 @@ class ReaderTest {
         assertEquals(30,old.autoSeconds)
         assertTrue(old.favorites.isEmpty())
         assertTrue(old.token.isEmpty())
+        assertFalse(old.volumeKeys)
         assertEquals(28,defaultPrefs(false).marginDp)
         assertEquals(12,defaultPrefs(false).paragraph)
         assertEquals(2,defaultPrefs(true).columns)
-        val favorite=old.copy(favorites=setOf("abc"),sort=2,reverse=true,token="t")
+        val favorite=old.copy(favorites=setOf("abc"),sort=2,reverse=true,token="t",volumeKeys=true)
         assertEquals(favorite,Gson().fromJson(Gson().toJson(favorite),Prefs::class.java))
     }
 

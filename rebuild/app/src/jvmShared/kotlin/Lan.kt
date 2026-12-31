@@ -612,7 +612,7 @@ class LanReceiver(private val onChanged: () -> Unit) {
                     if (!res.reused) runCatching { repo.removeFromShelf(res.bookId) }
                     throw LanException("版本摘要不一致，未导入")
                 }
-                result = if (res.reused) "已在书架：《${item.title}》" else "已接收：《${item.title}》（${res.units} 单位）"
+                result = if(res.repaired) "已修复：《${item.title}》" else if (res.reused) "已在书架：《${item.title}》" else "已接收：《${item.title}》（${res.units} 单位）"
             } catch (e: Exception) {
                 result = "接收失败：${e.message ?: "传输中断"}"
             } finally {

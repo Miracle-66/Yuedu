@@ -4,7 +4,6 @@ import com.google.gson.Gson
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
-import java.util.concurrent.atomic.AtomicBoolean
 import yuedu.db.LibraryDatabase
 
 class CheckpointStore(val db:LibraryDatabase,val profile:String,val edition:String):JournalStore {
@@ -14,20 +13,34 @@ class CheckpointStore(val db:LibraryDatabase,val profile:String,val edition:Stri
 
 // Single owner per profile + edition; UI only reads state or dispatches commands.
 class ProgressHolder(val repo:LibraryRepository,val device:String) {
-    private val journals=HashMap<String,Journal>()
-    private val busy=AtomicBoolean(false)
+    private val journals=HashMap<Pair<String,String>,Pair<Long?,Journal>>()
 
-    @Synchronized fun open(profile:String,edition:String,units:Int):Journal {
-        val k="$profile|$edition"
-        journals[k]?.let{ return it }
-        val store=CheckpointStore(repo.db,profile,edition)
+    fun open(profile:String,edition:String,units:Int):Journal = synchronized(repo.lifecycle) {
+        val k=profile to edition
+        val version=repo.generations[edition]
+        journals[k]?.let { if(it.first==version) return it.second }
+        check(repo.db.libraryQueries.editionById(edition).executeAsOneOrNull()?.units==units.toLong()) { "书籍已移除或版本不匹配" }
+        val delegate=CheckpointStore(repo.db,profile,edition)
+        val store=object:JournalStore {
+            override fun read()=delegate.read()
+            override fun write(text:String)=synchronized(repo.lifecycle) {
+                check(version==repo.generations[edition]) { "书籍已移除" }
+                delegate.write(text)
+            }
+        }
         val j=Journal.open(store,State(profile,edition,units))
-        journals[k]=j
-        return j
+        journals[k]=version to j
+        j
     }
-    fun sync(j:Journal,endpoint:Endpoint):State {
-        check(busy.compareAndSet(false,true)){"同步进行中"}
-        try{ return Sync(j,endpoint,device).run() } finally { busy.set(false) }
+    fun active(j:Journal):Boolean=synchronized(repo.lifecycle) {
+        val s=j.state
+        val entry=journals[s.profile to s.edition]
+        entry?.second===j && entry.first==repo.generations[s.edition]
+    }
+    fun sync(j:Journal,endpoint:Endpoint,readOnly:Boolean=false):State = synchronized(j.networkLock) {
+        check(active(j)) { "书籍已移除" }
+        val sync=Sync(j,endpoint,device)
+        if(readOnly) sync.pull() else sync.run()
     }
 }
 

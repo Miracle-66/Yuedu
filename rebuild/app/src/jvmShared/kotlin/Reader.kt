@@ -12,6 +12,8 @@ import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.*
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.input.pointer.*
 import androidx.compose.ui.platform.LocalDensity
@@ -29,14 +31,19 @@ import yuedu.State
 fun Reader(bf:BookFile, rules:Rules, edition:String, initialPos:Int, prefs:Prefs, bookId:String,
            chapters:List<ChapterRow>, onMoved:(Int)->Unit, onPrefs:(Prefs)->Unit, onBookmark:(Int)->Unit,
            bookmarks:List<Pair<Int,String>>, bookTitle:String, state:State?, offline:Boolean, busy:Boolean,
-           syncError:String?, onBack:()->Unit, onSync:()->Unit, onChoose:(Boolean)->Unit) = key(edition) {
+           syncError:String?, onBack:()->Unit, onSync:()->Unit, onChoose:(Boolean)->Unit,
+           chaptersLoading:Boolean=false) = key(edition) {
     val desktop=isDesktop()
     val theme=ReadTheme.of(prefs.theme)
     val ink=theme.fg
     val accent=if(theme.night) Color(0xff96d9be) else Color(0xff176c58)
+    val panelBg=if(theme.night) lerp(theme.bg,theme.fg,.10f) else lerp(theme.bg,theme.fg,.05f)
     val colors=if(theme.night) darkColorScheme(primary=accent) else lightColorScheme(primary=accent)
     val units=bf.index.units
     val pos=initialPos.coerceIn(0,units)
+    val livePos=remember { intArrayOf(pos) }
+    val ownCommit=remember { intArrayOf(pos) }
+    SideEffect { livePos[0]=pos }
     var anchor by remember { mutableStateOf(pos) }
     var panel by remember { mutableStateOf("") }
     var auto by remember { mutableStateOf(false) }
@@ -46,14 +53,18 @@ fun Reader(bf:BookFile, rules:Rules, edition:String, initialPos:Int, prefs:Prefs
     var over by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf("") }
     var moreMenu by remember { mutableStateOf(false) }
+    val turnProgress=remember { mutableFloatStateOf(0f) }
+    var pageTurn by remember { mutableStateOf<PageTurn?>(null) }
     val focus=remember { FocusRequester() }
     fun show(name:String, pin:Boolean=true) { panel=name; pinned=pin; hot=""; over=false }
     fun close()=show("",false)
     fun back() { when { panel!="" -> close(); full -> full=false; else -> onBack() } }
-    fun jump(to:Int) { close(); val p=to.coerceIn(0,units); if(p!=pos) onMoved(p) }
+    fun jump(to:Int) { close(); pageTurn=null; val p=to.coerceIn(0,units); if(p!=livePos[0]) { livePos[0]=p; ownCommit[0]=p; onMoved(p) } }
     fun night()=onPrefs(if(theme.night) prefs.copy(theme=prefs.dayTheme) else prefs.copy(dayTheme=prefs.theme,theme="Night"))
     fun favorite()=onPrefs(prefs.copy(favorites=if(bookId in prefs.favorites) prefs.favorites-bookId else prefs.favorites+bookId))
-    ReaderWindow(full,theme.night,::back)
+    val turnRef=remember { arrayOfNulls<(Int)->Unit>(1) }
+    ReaderWindow(full,theme.night,reading=panel=="",volumeTurn=!desktop && prefs.volumeKeys,
+        onTurn={ d -> turnRef[0]?.invoke(d) },back=::back)
     LaunchedEffect(hot) { if(hot!="") { delay(500); show(hot,false) } }
     LaunchedEffect(notice) { if(notice!="") { delay(1800); notice="" } }
     LaunchedEffect(panel,over,pinned) { if(desktop && panel!="" && !over && !pinned) {delay(450); close()} }
@@ -83,7 +94,7 @@ fun Reader(bf:BookFile, rules:Rules, edition:String, initialPos:Int, prefs:Prefs
         val wheelGate=remember { longArrayOf(0L) }
         // Wheel page-turn lives on the reader root so the edge hover hot-zones (top/bottom/left/right)
         // can't swallow scroll; panels and scroll mode consume their own events first.
-        val rootWheel=if(desktop) Modifier.pointerInput(Unit) {
+        val rootWheel=if(desktop) Modifier.pointerInput(prefs.scroll) {
             awaitPointerEventScope {
                 while(true) {
                     val e=awaitPointerEvent()
@@ -99,7 +110,7 @@ fun Reader(bf:BookFile, rules:Rules, edition:String, initialPos:Int, prefs:Prefs
             }
         } else Modifier
         BoxWithConstraints(Modifier.fillMaxSize().background(theme.bg)
-            .then(if(desktop) Modifier else Modifier.statusBarsPadding().navigationBarsPadding())
+            .then(if(desktop) Modifier else stableBarsPadding())
             .then(rootWheel)) {
             val count=if(desktop && !prefs.scroll && maxWidth>=700.dp) prefs.columns.coerceIn(1,2) else 1
             val margin=prefs.marginDp.coerceIn(4,64).dp
@@ -115,33 +126,79 @@ fun Reader(bf:BookFile, rules:Rules, edition:String, initialPos:Int, prefs:Prefs
                 prefs.tracking,prefs.justify,prefs.indent,prefs.indentSize,endMarker){layoutRows(lines,prefs,measurer,width,para,endMarker)}
             val finished=pos>=units
             val raw=remember(rows,pos){ if(rows.isEmpty()) 0 else rows.indexOfLast { it.source<=pos }.coerceAtLeast(0) }
-            val at=remember(rows,pos,finished,height,count,prefs.scroll){
+            val checkpoints=remember(rules,measurer,width,height,count,para,density.density,density.fontScale,
+                prefs.fontSize,prefs.lineSpacing,prefs.typeface,prefs.bold,prefs.tracking,prefs.justify,prefs.indent,prefs.indentSize){PageCheckpoints()}
+            val pages=remember(rows,checkpoints,first,prefs.scroll){
+                if(prefs.scroll) emptyList() else checkpoints.boundaries(rows,height,count,first==0)
+            }
+            LaunchedEffect(checkpoints,rows,pages){ if(pages.isNotEmpty()) checkpoints.record(rows,pages,first==0) }
+            val at=remember(rows,pos,finished,height,count,prefs.scroll,pages){
                 when {
                     rows.isEmpty() -> 0
-                    finished -> pageStartBefore(rows.size,rows.size,height,count,{rows[it].height},{rows[it].gap},{rows[it].chapter})
+                    finished && !prefs.scroll -> pages.lastOrNull() ?: 0
                     prefs.scroll -> raw
-                    else -> pageStartAt(raw,rows.size,height,count,{rows[it].height},{rows[it].gap},{rows[it].chapter})
+                    else -> pages.lastOrNull { it<=raw } ?: 0
                 }
             }
-            val starts=remember(rows,at,height,count) {
-                columnStarts(rows.size-at,height,{rows[at+it].height},{rows[at+it].gap},{rows[at+it].chapter},count)
-                    .take(count+1).map { it+at }
+            val pageStartsAt:(Int)->List<Int> = remember(rows,height,count) {
+                { a -> columnStarts(rows.size-a,height,{rows[a+it].height},{rows[a+it].gap},{rows[a+it].chapter},count).take(count+1).map { it+a } }
+            }
+            val starts=remember(rows,at,pageStartsAt) { pageStartsAt(at) }
+            fun startTurn(dir:Int,from:Int,toRow:Int,target:Int):Boolean {
+                if(prefs.scroll || pageTurn!=null || toRow==from || toRow !in rows.indices || from !in rows.indices) return false
+                pageTurn=PageTurn(dir,rows[from].source,rows[toRow].source,target)
+                return true
             }
             fun turn(direction:Int) {
-                if(rows.isEmpty()) return
+                if(rows.isEmpty() || pageTurn!=null) return
+                val cur=livePos[0]
+                val stale=cur!=pos
+                val rawNow=if(!stale) raw else rows.indexOfLast { it.source<=cur }.coerceAtLeast(0)
+                val atNow=when {
+                    !stale -> at
+                    cur>=units && !prefs.scroll -> pages.lastOrNull() ?: 0
+                    prefs.scroll -> rawNow
+                    else -> pages.lastOrNull { it<=rawNow } ?: 0
+                }
+                val startsNow=if(!stale) starts else pageStartsAt(atNow)
                 if(direction>0) {
-                    val next=starts.getOrNull(count)
-                    if(next!=null) jump(rows[next].source)
+                    val next=startsNow.getOrNull(count)
+                    if(next!=null) {
+                        val target=rows[next].source
+                        if(!startTurn(1,atNow,next,target)) jump(target)
+                    }
                     else if(last<units) jump(last)
-                    else { auto=false; if(pos<units) jump(units); notice="已读完 · 进度 100%" }
+                    else { auto=false; if(cur<units) jump(units); notice="已读完 · 进度 100%" }
                 } else {
-                    val cursor=if(at>0) pageStartBefore(at,rows.size,height,count,{rows[it].height},{rows[it].gap},{rows[it].chapter}) else 0
-                    jump(if(cursor==at && first>0) first-1 else rows[cursor].source)
+                    val cursor=if(prefs.scroll) pageStartBefore(atNow,rows.size,height,count,{rows[it].height},{rows[it].gap},{rows[it].chapter})
+                        else pages.lastOrNull { it<atNow } ?: 0
+                    if(cursor==atNow) jump(if(first>0) first-1 else rows[cursor].source)
+                    else if(!startTurn(-1,atNow,cursor,rows[cursor].source)) jump(rows[cursor].source)
                 }
             }
-            val turnRef=remember { arrayOfNulls<(Int)->Unit>(1) }
             turnRef[0]=::turn
             wheelTurn[0]=::turn
+            LaunchedEffect(width,height,count,prefs.scroll,prefs.fontSize,prefs.lineSpacing,prefs.typeface,
+                prefs.bold,prefs.tracking,prefs.justify,prefs.indent,prefs.indentSize,prefs.paragraph,prefs.marginDp) {
+                if(pageTurn!=null) pageTurn=null
+            }
+            LaunchedEffect(pos) { if(pageTurn!=null && pos!=ownCommit[0]) pageTurn=null }
+            LaunchedEffect(pageTurn) {
+                val t=pageTurn ?: return@LaunchedEffect
+                turnProgress.floatValue=0f
+                val begin=System.nanoTime()
+                while(true) {
+                    withFrameNanos { }
+                    val f=((System.nanoTime()-begin)/1_000_000f/TURN_ANIM_MS).coerceIn(0f,1f)
+                    val e=1f-(1f-f)*(1f-f)*(1f-f)
+                    turnProgress.floatValue=e
+                    if(f>=1f) break
+                }
+                if(pageTurn===t) {
+                    pageTurn=null
+                    if(t.target!=livePos[0]) { livePos[0]=t.target; ownCommit[0]=t.target; onMoved(t.target) }
+                }
+            }
             val foreground=androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
             LaunchedEffect(auto,pos,panel,prefs.autoSeconds,state?.conflict,rows.isEmpty(),foreground) {
                 if(auto && foreground && panel=="" && state?.conflict==null && rows.isNotEmpty()) { delay(prefs.autoSeconds*1000L);turnRef[0]?.invoke(1) }
@@ -183,7 +240,7 @@ fun Reader(bf:BookFile, rules:Rules, edition:String, initialPos:Int, prefs:Prefs
                     snapshotFlow { list.isScrollInProgress }.drop(1).filter { !it }.collect {
                         if(positioning) return@collect
                         val target=rows.getOrNull(list.firstVisibleItemIndex)?.source ?: return@collect
-                        if(target!=current){userPos=target;onMoved(target)}
+                        if(target!=current){userPos=target;livePos[0]=target;ownCommit[0]=target;onMoved(target)}
                     }
                 }
                 LazyColumn(body,state=list) { items(rows.size) { VisualText(rows[it],ink) } }
@@ -194,11 +251,22 @@ fun Reader(bf:BookFile, rules:Rules, edition:String, initialPos:Int, prefs:Prefs
                 } }
             }
             if(count==2) Box(Modifier.align(Alignment.Center).padding(top=vTop,bottom=vBottom).fillMaxHeight().width(1.dp).background(ink.copy(.09f)))
+            val turning=pageTurn
+            if(turning!=null && !prefs.scroll) {
+                val fromIdx=rows.indexOfFirst { it.source>=turning.fromSource }
+                val toIdx=rows.indexOfFirst { it.source>=turning.toSource }
+                if(fromIdx>=0 && toIdx>=0) {
+                    PageSlice(rows,fromIdx,ink,margin,vTop,vBottom,gap,count,height,theme.bg,
+                        Modifier.matchParentSize().graphicsLayer { translationX = -turning.dir*turnProgress.floatValue*size.width })
+                    PageSlice(rows,toIdx,ink,margin,vTop,vBottom,gap,count,height,theme.bg,
+                        Modifier.matchParentSize().graphicsLayer { translationX = turning.dir*(1f-turnProgress.floatValue)*size.width })
+                }
+            }
             // Bottom reading-info line (Android only): time · chapter/page · total% · battery.
             if(!desktop) {
-                val chapterPages=remember(rows,raw,start,end,height,count,first,last,units){
+                val chapterPages=remember(rows,raw,start,end,height,count,first,last,units,chapter,prefs.scroll){
                     if(rows.isEmpty()) null
-                    else if(first<=start && (last>=end || end>=units)) {
+                    else if(chapter>=0 && !prefs.scroll && first<=start && last>=end) {
                         val sr=rows.indexOfFirst { it.source>=start }
                         val er=rows.indexOfFirst { it.source>=end }.let { if(it<0) rows.size else it }
                         if(sr>=0 && er>sr) chapterPageInfo(raw,sr,er,height,count,{rows[it].height},{rows[it].gap},{rows[it].chapter}) else null
@@ -207,7 +275,7 @@ fun Reader(bf:BookFile, rules:Rules, edition:String, initialPos:Int, prefs:Prefs
                 val chTitle=chapters.getOrNull(chapter)?.title?.trim().orEmpty()
                 val pageText=when {
                     chapterPages!=null -> "第 ${chapterPages.index}/${chapterPages.total} 页"
-                    end>start && pos in start until end -> "本章 "+(((pos-start)*100)/(end-start)).coerceIn(0,100)+"%"
+                    chapter>=0 && end>start && pos in start until end -> "本章 "+((pos-start)*100L/(end-start))+"%"
                     else -> ""
                 }
                 Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(footerH).padding(horizontal=margin)) {
@@ -235,11 +303,11 @@ fun Reader(bf:BookFile, rules:Rules, edition:String, initialPos:Int, prefs:Prefs
             }
             if(panel=="menu" || panel=="top") {
                 Column(Modifier.align(Alignment.TopCenter).fillMaxWidth().watchHover {over=it}
-                    .background(theme.bg.copy(if(desktop) .95f else 1f))) {
+                    .background(if(desktop) Color.Transparent else panelBg)) {
                     Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically) {
                         YIconButton(YGlyph.Back,"返回书架",onBack)
                         if(desktop) {
-                            YIconButton(YGlyph.Bookmark,"添加书签",{onBookmark(pos);show("书签")})
+                            YIconButton(YGlyph.Bookmark,"书签",{show("书签")})
                             YIconButton(if(full) YGlyph.ExitFull else YGlyph.Full,"切换全屏",{full=!full})
                             Spacer(Modifier.weight(1f))
                             YIconButton(YGlyph.Toc,"目录",{show("目录")})
@@ -275,12 +343,12 @@ fun Reader(bf:BookFile, rules:Rules, edition:String, initialPos:Int, prefs:Prefs
                     if(!desktop) Text(chapters.getOrNull(chapter)?.title?.trim().orEmpty(),
                         Modifier.fillMaxWidth().padding(start=16.dp,end=16.dp,bottom=6.dp),
                         maxLines=1,overflow=TextOverflow.Ellipsis,fontSize=12.sp,color=ink.copy(.55f))
-                    Box(Modifier.fillMaxWidth().height(1.dp).background(ink.copy(.07f)))
+                    if(!desktop) Box(Modifier.fillMaxWidth().height(1.dp).background(ink.copy(.07f)))
                 }
             }
             if(panel=="menu" || panel=="bottom") {
                 Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().watchHover {over=it}
-                    .background(theme.bg.copy(if(desktop) .95f else 1f),
+                    .background(if(desktop) theme.bg.copy(.95f) else panelBg,
                         if(desktop) RoundedCornerShape(0.dp) else RoundedCornerShape(topStart=20.dp, topEnd=20.dp))) {
                     Box(Modifier.fillMaxWidth().height(1.dp).background(ink.copy(.07f)))
                     Column(Modifier.padding(horizontal=12.dp)) {
@@ -306,7 +374,7 @@ fun Reader(bf:BookFile, rules:Rules, edition:String, initialPos:Int, prefs:Prefs
                                 Triple(YGlyph.Type,"排版"){show("排版")},
                                 Triple(YGlyph.Bookmark,"书签"){show("书签")},
                                 Triple(YGlyph.Search,"搜索"){show("全文搜索")},
-                                Triple(if(auto) YGlyph.Pause else YGlyph.Play,if(auto) "暂停" else "自动"){auto=!auto},
+                                Triple(if(auto) YGlyph.Pause else YGlyph.Play,if(auto) "暂停" else "自动"){auto=!auto;close()},
                                 Triple(if(theme.night) YGlyph.Sun else YGlyph.Moon,"夜间"){night()}
                             )
                             Row(Modifier.fillMaxWidth().padding(start=6.dp,end=6.dp,top=8.dp,bottom=10.dp),
@@ -326,9 +394,9 @@ fun Reader(bf:BookFile, rules:Rules, edition:String, initialPos:Int, prefs:Prefs
                 }
             }
             if(!desktop && panel=="目录") {
-                AndroidTocOverlay(bookTitle,chapters,chapter,::close,::jump)
+                AndroidTocOverlay(bookTitle,chapters,chapter,::close,::jump,chaptersLoading)
             } else if(panel !in listOf("","menu","top","bottom")) {
-                ReaderPanel(panel,bookTitle,::close,{over=it},{show(it)},bf,chapters,chapter,bookmarks,::jump,prefs,onPrefs) {
+                ReaderPanel(panel,bookTitle,::close,{over=it},{show(it)},bf,chapters,chapter,bookmarks,::jump,prefs,onPrefs,pos,onBookmark,chaptersLoading) {
                     SyncChip(state,offline,busy,syncError)
                     if(syncError!=null) Text(syncError,color=colors.error)
                     TextButton(onClick=onSync,enabled=!busy && !offline){Text(if(offline) "本机模式" else "立即同步")}
@@ -362,4 +430,30 @@ internal fun Modifier.watchHover(change:(Boolean)->Unit):Modifier {
     val inside by source.collectIsHoveredAsState()
     LaunchedEffect(inside){change(inside)}
     return hoverable(source)
+}
+
+private const val TURN_ANIM_MS=160
+
+// One pending page turn: dir +1 forward / -1 backward, fromSource/toSource are the first-row
+// source offsets of the two pages, target is the original-text position committed once at end.
+private data class PageTurn(val dir:Int, val fromSource:Int, val toSource:Int, val target:Int)
+
+// One full page of already-laid-out rows starting at row `from`, drawn above the static page
+// while it translates out/in.
+@Composable
+private fun PageSlice(rows:List<VisualRow>, from:Int, ink:Color, margin:Dp, vTop:Dp, vBottom:Dp, gap:Dp,
+                      count:Int, height:Int, bg:Color, modifier:Modifier) {
+    if(from !in rows.indices) return
+    val cs=columnStarts(rows.size-from,height,{rows[from+it].height},{rows[from+it].gap},{rows[from+it].chapter},count)
+        .take(count+1).map { it+from }
+    Row(modifier.background(bg).padding(start=margin,end=margin,top=vTop,bottom=vBottom),
+        horizontalArrangement=Arrangement.spacedBy(gap)) {
+        repeat(count) { c ->
+            Column(Modifier.weight(1f)) {
+                val s=cs.getOrNull(c) ?: rows.size
+                val e=cs.getOrNull(c+1) ?: rows.size
+                for(i in s until e) if(i in rows.indices) VisualText(rows[i],ink)
+            }
+        }
+    }
 }

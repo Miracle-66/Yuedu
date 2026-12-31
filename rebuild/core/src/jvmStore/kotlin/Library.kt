@@ -17,10 +17,13 @@ import yuedu.db.LibraryDatabase
 
 data class ShelfRow(val bookId:String,val title:String,val origin:String,val editionId:String,val units:Int,val path:String?,val encoding:String?)
 data class ChapterRow(val start:Int,val title:String)
-data class ImportResult(val bookId:String,val edition:String,val units:Int,val bytes:Long,val encoding:String,val path:String,val reused:Boolean)
+data class ImportResult(val bookId:String,val edition:String,val units:Int,val bytes:Long,val encoding:String,val path:String,val reused:Boolean,val repaired:Boolean=false)
 class NeedsConfirmation(val sample:String,val encoding:String):Exception("需要确认编码 $encoding")
 
 class LibraryRepository(driver:SqlDriver,val root:File) {
+    internal val lifecycle=Any()
+    internal val generations=mutableMapOf<String,Long>()
+    private val installLock=Any()
     val db=LibraryDatabase(driver)
     val booksDir=File(root,"books").apply{mkdirs()}
     private val tmpDir=File(root,"tmp").apply{mkdirs()}
@@ -35,7 +38,12 @@ class LibraryRepository(driver:SqlDriver,val root:File) {
         val path=localPath(edition)?:return null
         val f=File(path); val idx=File(booksDir,edition+".idx.json")
         if(!f.isFile||!idx.isFile) return null
-        return BookFile(f,BookIndex.load(idx))
+        return runCatching {
+            val index=BookIndex.load(idx)
+            require(index.bytes==f.length() && index.units>0)
+            require(index.blocks.zipWithNext().all { (a,b) -> a.byte<b.byte && a.units<b.units && b.byte<index.bytes && b.units<index.units })
+            BookFile(f,index)
+        }.getOrNull()
     }
     fun chapters(edition:String,ruleset:String):List<ChapterRow> =
         db.libraryQueries.chapters(edition,ruleset).executeAsList()
@@ -46,15 +54,23 @@ class LibraryRepository(driver:SqlDriver,val root:File) {
     fun chapterIndexed(edition:String,ruleset:String):Boolean =
         db.libraryQueries.chapterIndexCount(edition,ruleset).executeAsOne()>0
 
-    fun rebuildChapters(edition:String,rules:Rules){
+    fun rebuildChapters(edition:String,rules:Rules,checkActive:()->Unit={}){
+        val generation=synchronized(lifecycle){generations[edition]}
         val bf=open(edition)?:return
         val key=rules.chapterKey()
         val rows=ArrayList<ChapterRow>()
-        bf.eachLine{ l-> if(rules.chapterOf(l.text,edition)!=null) rows.add(ChapterRow(l.start,l.text.trim())) }
-        db.transaction{
-            db.libraryQueries.deleteChapters(edition,key)
-            rows.forEach{ db.libraryQueries.insertChapter(edition,key,it.start.toLong(),it.title) }
-            if(rows.isEmpty()) db.libraryQueries.insertChapter(edition,key,-1L,"")
+        bf.eachLine{ l->
+            checkActive()
+            if(rules.chapterOf(l.text,edition)!=null) rows.add(ChapterRow(l.start,l.text.trim()))
+        }
+        synchronized(lifecycle){
+            checkActive()
+            if(generation!=generations[edition] || localPath(edition)==null) return
+            db.transaction{
+                db.libraryQueries.deleteChapters(edition,key)
+                rows.forEach{ db.libraryQueries.insertChapter(edition,key,it.start.toLong(),it.title) }
+                if(rows.isEmpty()) db.libraryQueries.insertChapter(edition,key,-1L,"")
+            }
         }
     }
 
@@ -84,14 +100,30 @@ class LibraryRepository(driver:SqlDriver,val root:File) {
                 val ok=confirm?.invoke(streamed.sample,used)?:throw NeedsConfirmation(streamed.sample,used)
                 if(!ok) throw NeedsConfirmation(streamed.sample,used)
             }
+            synchronized(installLock) {
             val target=File(booksDir,streamed.edition+".txt")
             val existing=db.libraryQueries.editionById(streamed.edition).executeAsOneOrNull()
             if(existing!=null){
+                val id=streamed.edition
+                require(existing.units==streamed.units.toLong()) { "版本长度不匹配" }
+                val local=db.libraryQueries.localFile(id).executeAsOneOrNull()
+                val intact=target.isFile && target.length()==streamed.bytes && target.sameBytes(tmpFile)
+                val index=if(intact) this.open(id)?.index else null
+                val repair=local?.path!=target.absolutePath || local.index_version!=INDEX_VERSION.toLong() ||
+                    index?.blocks!=streamed.blocks || index.units!=streamed.units || index.bytes!=streamed.bytes
+                if(repair){
+                    // Same canonical edition: retrying after either atomic replacement is safe.
+                    if(!intact) Files.move(tmpFile.toPath(),target.toPath(),ATOMIC_MOVE,REPLACE_EXISTING)
+                    BookIndex(streamed.blocks,streamed.units,streamed.bytes).save(File(booksDir,"$id.idx.json"))
+                    db.transaction {
+                        db.libraryQueries.deleteLocalFile(id)
+                        db.libraryQueries.insertLocalFile(id,target.absolutePath,used,INDEX_VERSION.toLong())
+                        checkNotNull(this@LibraryRepository.open(id)) { "副本校验失败" }
+                    }
+                }
                 tmpFile.delete()
-                if(db.libraryQueries.localFile(streamed.edition).executeAsOneOrNull()==null)
-                    db.libraryQueries.insertLocalFile(streamed.edition,target.absolutePath,used,INDEX_VERSION.toLong())
-                if(rules!=null) rebuildChapters(streamed.edition,rules)
-                return ImportResult(existing.book,streamed.edition,streamed.units,streamed.bytes,used,target.absolutePath,true)
+                if(rules!=null && !chapterIndexed(id,rules.chapterKey())) rebuildChapters(id,rules)
+                return ImportResult(existing.book,id,streamed.units,streamed.bytes,used,target.absolutePath,true,repair)
             }
             Files.move(tmpFile.toPath(),target.toPath(),ATOMIC_MOVE,REPLACE_EXISTING)
             BookIndex(streamed.blocks,streamed.units,streamed.bytes).save(File(booksDir,streamed.edition+".idx.json"))
@@ -103,15 +135,31 @@ class LibraryRepository(driver:SqlDriver,val root:File) {
             }
             if(rules!=null) rebuildChapters(streamed.edition,rules)
             return ImportResult(bookId,streamed.edition,streamed.units,streamed.bytes,used,target.absolutePath,false)
+            }
         }catch(e:Exception){ tmpFile.delete(); throw e }
     }
 
-    fun removeLocalCopy(edition:String){
+    private fun File.sameBytes(other:File):Boolean = inputStream().use { left ->
+        other.inputStream().use { stream ->
+            val right=java.io.DataInputStream(stream)
+            val a=ByteArray(65536); val b=ByteArray(a.size)
+            while(true){
+                val n=left.read(a)
+                if(n<0) break
+                right.readFully(b,0,n)
+                if(!a.contentEquals(b)) return false
+            }
+            right.read()==-1
+        }
+    }
+
+    fun removeLocalCopy(edition:String):Unit=synchronized(installLock){
         val lf=db.libraryQueries.localFile(edition).executeAsOneOrNull()?:return
         File(lf.path).delete(); File(booksDir,edition+".idx.json").delete()
         db.libraryQueries.deleteLocalFile(edition)
     }
-    fun removeFromShelf(bookId:String){
+    fun removeFromShelf(bookId:String):Unit=synchronized(installLock){
+        synchronized(lifecycle){
         val eds=db.libraryQueries.editionsOfBook(bookId).executeAsList()
         db.transaction{
             db.libraryQueries.deleteSessionsOfBook(bookId)
@@ -124,7 +172,9 @@ class LibraryRepository(driver:SqlDriver,val root:File) {
             }
             db.libraryQueries.deleteBook(bookId)
         }
+        eds.forEach { generations[it]=(generations[it] ?: 0L)+1 }
         eds.forEach{ e-> File(booksDir,e+".txt").delete(); File(booksDir,e+".idx.json").delete() }
+        }
     }
 
     fun bookmarks(edition:String)=db.libraryQueries.bookmarks(edition).executeAsList()

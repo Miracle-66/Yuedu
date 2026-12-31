@@ -4,7 +4,6 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-private const val DAY = 86_400_000L
 
 fun pct(pos: Int, size: Int): String = when {
     size <= 0 -> "未读"
@@ -37,6 +36,6 @@ fun ago(nowMs: Long, thenMs: Long?): String {
     }
 }
 
-fun dayOf(ms: Long): Long = ms / DAY
+fun dayOf(ms: Long): Long = java.time.Instant.ofEpochMilli(ms).atZone(java.time.ZoneId.systemDefault()).toLocalDate().toEpochDay()
 
 fun clockText(nowMs: Long): String = SimpleDateFormat("HH:mm", Locale.ROOT).format(Date(nowMs))

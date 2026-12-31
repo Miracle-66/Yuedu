@@ -18,11 +18,15 @@ class ReaderRenderTest {
         assertTrue(output.length()>8_000,"Empty frame: $name")
     }
 
+    private fun ImageComposeScene.settle() {
+        repeat(7){ render().close(); Thread.sleep(35) }
+    }
+
     private fun ImageComposeScene.click(x:Int,y:Int) {
         val p=Offset(x.toFloat(),y.toFloat())
         sendPointerEvent(PointerEventType.Press,p)
         sendPointerEvent(PointerEventType.Release,p)
-        render().close()
+        settle()
     }
 
     private fun ImageComposeScene.drag(x1:Int,x2:Int,y:Int) {
@@ -30,7 +34,7 @@ class ReaderRenderTest {
         render().close()
         repeat(8){ i-> sendPointerEvent(PointerEventType.Move,Offset((x1+(x2-x1)*(i+1)/8).toFloat(),y.toFloat()),type=PointerType.Touch); render().close() }
         sendPointerEvent(PointerEventType.Release,Offset(x2.toFloat(),y.toFloat()),type=PointerType.Touch)
-        repeat(3){render().close();Thread.sleep(45)}
+        settle()
     }
 
     private fun sampleBook():Pair<BookFile,List<ChapterRow>> {
@@ -222,12 +226,12 @@ class ReaderRenderTest {
                 scene.sendPointerEvent(PointerEventType.Move,Offset(640f,400f))
                 scene.render().close()
                 scene.sendPointerEvent(PointerEventType.Scroll,Offset(640f,400f),scrollDelta=Offset(0f,1f))
-                repeat(2){scene.render().close()}
+                scene.settle()
                 val afterDown=pos
                 assertTrue(afterDown>0,"Wheel down did not turn page: $afterDown")
                 Thread.sleep(150)
                 scene.sendPointerEvent(PointerEventType.Scroll,Offset(640f,400f),scrollDelta=Offset(0f,-1f))
-                repeat(2){scene.render().close()}
+                scene.settle()
                 assertEquals(0,pos,"Wheel up did not return to earlier page: $pos")
             } finally { scene.close() }
         } finally { file.delete() }
@@ -248,9 +252,9 @@ class ReaderRenderTest {
                 val dev=if(mobile) "android" else "desktop"
                 val settings=ImageComposeScene(w,h) {
                     YTheme(platform,false) { androidx.compose.material3.Surface(color=androidx.compose.material3.MaterialTheme.colorScheme.background) {
-                        SettingsScreen(prefs=defaultPrefs(!mobile),onPrefs={},url="",onUrl={},token="",onToken={},device=dev,
+                        SettingsScreen(prefs=defaultPrefs(!mobile),onPrefs={},url="",token="",onSaveSync={_,_->},device=dev,
                             busy=false,message="",waiting=emptyList(),onVerify={},onSyncNow={},onOpenRules={},dir=dir,
-                            books=emptyList(),version="0.12",
+                            books=emptyList(),version="0.13",
                             mig=MigrationUi("",{},false,null,null,null,{},{}))
                     } }
                 }
@@ -307,7 +311,7 @@ class ReaderRenderTest {
                 scene.click(w/2,h/2)
                 scene.shot("menu-$platform")
                 assertEquals(before,pos)
-                scene.click(if(mobile) w*5/8 else w-28,if(mobile) h-28 else 20)
+                scene.click(if(mobile) w/4 else w-28,if(mobile) h-28 else 20)
                 scene.shot("type-$platform")
             } finally { scene.close() }
         } } finally {file.delete()}

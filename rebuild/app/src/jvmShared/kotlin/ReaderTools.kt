@@ -40,7 +40,7 @@ internal fun RowScope.Seek(pos:Int,start:Int,end:Int,jump:(Int)->Unit,percent:Bo
 @Composable
 internal fun BoxScope.ReaderPanel(name:String,title:String,close:()->Unit,hover:(Boolean)->Unit,
     show:(String)->Unit,bf:BookFile,chapters:List<ChapterRow>,chapter:Int,marks:List<Pair<Int,String>>,
-    jump:(Int)->Unit,prefs:Prefs,change:(Prefs)->Unit,sync:@Composable ()->Unit) {
+    jump:(Int)->Unit,prefs:Prefs,change:(Prefs)->Unit,pos:Int,toggleMark:(Int)->Unit,chaptersLoading:Boolean=false,sync:@Composable ()->Unit) {
     val desktop=isDesktop()
     val m=LocalMetrics.current
     val s=MaterialTheme.colorScheme
@@ -67,13 +67,14 @@ internal fun BoxScope.ReaderPanel(name:String,title:String,close:()->Unit,hover:
             }
             when(name) {
                 "目录" -> {
-                    if(chapters.isEmpty()) InlineHelp("当前规则未识别到章节")
+                    if(chapters.isEmpty()) InlineHelp(if(chaptersLoading) "正在准备目录…" else "当前规则未识别到章节")
                     LazyColumn(state=rememberLazyListState(chapter.coerceAtLeast(0))) {
                         itemsIndexed(chapters) { i,c -> Text(c.title,Modifier.fillMaxWidth().clickable {jump(c.start)}.padding(vertical=12.dp),
                             color=if(i==chapter) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,fontSize=15.sp) }
                     }
                 }
                 "书签" -> {
+                    TextButton({toggleMark(pos)}) { Text(if(marks.any { it.first==pos }) "移除当前位置书签" else "添加当前位置书签") }
                     if(marks.isEmpty()) InlineHelp("暂无书签")
                     LazyColumn { items(marks) { (p,label)->Text("${pct(p,bf.index.units)}   $label",Modifier.fillMaxWidth().clickable {jump(p)}.padding(vertical=12.dp)) } }
                 }
@@ -91,13 +92,14 @@ internal fun BoxScope.ReaderPanel(name:String,title:String,close:()->Unit,hover:
 
 @Composable
 internal fun AndroidTocOverlay(bookTitle:String,chapters:List<ChapterRow>,chapter:Int,
-                               close:()->Unit,jump:(Int)->Unit) {
+                               close:()->Unit,jump:(Int)->Unit,loading:Boolean=false) {
     val s=MaterialTheme.colorScheme
     var query by remember { mutableStateOf("") }
     val q=query.trim()
     val list=remember(chapters,q){
         val all=chapters.mapIndexed { i,c -> i to c }
-        if(q.isEmpty()) all else all.filter { it.second.title.contains(q,ignoreCase=true) }
+        val number=q.toIntOrNull()
+        if(q.isEmpty()) all else all.filter { it.first+1==number || it.second.title.contains(q,ignoreCase=true) }
     }
     val listState=rememberLazyListState()
     LaunchedEffect(q,chapters) {
@@ -111,7 +113,8 @@ internal fun AndroidTocOverlay(bookTitle:String,chapters:List<ChapterRow>,chapte
                 Column(Modifier.weight(1f)) {
                     Text(bookTitle,maxLines=1,overflow=TextOverflow.Ellipsis,
                         style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.SemiBold)
-                    Text("${chapters.size} 章",fontSize=11.sp,color=s.onSurfaceVariant)
+                    Text(if(loading && chapters.isEmpty()) "正在准备目录…" else "${chapters.size} 章",
+                        fontSize=11.sp,color=s.onSurfaceVariant)
                 }
             }
             OutlinedTextField(query,{query=it},Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=6.dp),
@@ -120,6 +123,7 @@ internal fun AndroidTocOverlay(bookTitle:String,chapters:List<ChapterRow>,chapte
                 trailingIcon={ if(query.isNotEmpty()) { YIconButton(YGlyph.Close,"清空",{query=""},size=32.dp) } })
             Box(Modifier.fillMaxWidth().height(1.dp).background(s.onSurface.copy(.08f)))
             when {
+                chapters.isEmpty() && loading -> Box(Modifier.padding(16.dp)) { InlineHelp("正在准备目录…") }
                 chapters.isEmpty() -> Box(Modifier.padding(16.dp)) { InlineHelp("当前规则未识别到章节") }
                 list.isEmpty() -> Box(Modifier.padding(16.dp)) { InlineHelp("没有匹配的章节") }
                 else -> LazyColumn(state=listState,modifier=Modifier.fillMaxSize()) {
@@ -238,4 +242,7 @@ private fun ReadingOptions(p:Prefs,set:(Prefs)->Unit) {
         if(!isDesktop()) ChipToggle(if(p.chapterSeek) "章内进度" else "全书进度",p.chapterSeek,{set(p.copy(chapterSeek=!p.chapterSeek))})
     }
     if(!isDesktop()) Adjust("自动",p.autoSeconds,5,120,"${p.autoSeconds}s"){set(p.copy(autoSeconds=it))}
+    if(!isDesktop()) Row(Modifier.horizontalScroll(rememberScrollState())) {
+        ChipToggle("音量键翻页",p.volumeKeys,{set(p.copy(volumeKeys=!p.volumeKeys))})
+    }
 }

@@ -20,6 +20,7 @@ class FileJournalStore(private val file:File):JournalStore {
     }
 }
 class Journal private constructor(private val store:JournalStore, initial:State) {
+    internal val networkLock=Any()
     constructor(file:File, initial:State):this(FileJournalStore(file),initial)
     @Volatile var state:State = store.read()?.let{json.fromJson(it,State::class.java)} ?: initial
         private set

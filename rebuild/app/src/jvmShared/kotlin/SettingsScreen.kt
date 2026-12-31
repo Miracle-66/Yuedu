@@ -55,9 +55,8 @@ fun SettingsScreen(
     prefs: Prefs,
     onPrefs: (Prefs) -> Unit,
     url: String,
-    onUrl: (String) -> Unit,
     token: String,
-    onToken: (String) -> Unit,
+    onSaveSync: (String,String) -> Unit,
     device: String,
     busy: Boolean,
     message: String,
@@ -73,6 +72,11 @@ fun SettingsScreen(
 ) {
     val m = LocalMetrics.current
     var diag by remember { mutableStateOf(false) }
+    var draftUrl by remember(url){ mutableStateOf(url) }
+    var draftToken by remember(token){ mutableStateOf(token) }
+    val changed=draftUrl!=url || draftToken!=token
+    val root=draftUrl.trim().trimEnd('/')
+    val valid=root.isEmpty() && draftUrl.isBlank() || runCatching { yuedu.Endpoint(root,draftToken.trim(),"personal") }.isSuccess
     val theme = ReadTheme.of(prefs.theme)
     val fieldShape = RoundedCornerShape(10.dp)
     val buttonShape = RoundedCornerShape(10.dp)
@@ -103,8 +107,8 @@ fun SettingsScreen(
         Spacer(Modifier.height(m.gap))
         SectionCard(title = "进度同步") {
             OutlinedTextField(
-                value = url,
-                onValueChange = { onUrl(it.trim().trimEnd('/')) },
+                value = draftUrl,
+                onValueChange = { draftUrl=it },
                 singleLine = true,
                 shape = fieldShape,
                 label = { Text("服务根地址（留空为本地 offline）") },
@@ -113,8 +117,8 @@ fun SettingsScreen(
             InlineHelp("不带 /v1；换地址即换同步空间，队列互不合并。")
             Spacer(Modifier.height(8.dp))
             OutlinedTextField(
-                value = token,
-                onValueChange = { onToken(it) },
+                value = draftToken,
+                onValueChange = { draftToken=it },
                 singleLine = true,
                 shape = fieldShape,
                 label = { Text("令牌（保存在本机）") },
@@ -127,11 +131,19 @@ fun SettingsScreen(
                 Text(device, style = MaterialTheme.typography.bodyMedium)
             }
             Spacer(Modifier.height(6.dp))
+            if(changed) {
+                if(!valid) InlineHelp("请填写有效的 HTTPS 根地址和令牌，或清空地址切回本机。")
+                Button(enabled=!busy && valid,onClick={
+                    val secret=draftToken.trim()
+                    if(root!=url || secret!=token) onSaveSync(root,secret)
+                    draftUrl=root;draftToken=secret
+                }){Text("保存同步配置")}
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(enabled = !busy && url.isNotBlank() && token.isNotBlank(), onClick = onVerify, shape = buttonShape) {
+                Button(enabled = !changed && !busy && url.isNotBlank() && token.isNotBlank(), onClick = onVerify, shape = buttonShape) {
                     Text("验证连接")
                 }
-                Button(enabled = !busy, onClick = onSyncNow, shape = buttonShape) { Text("立即同步") }
+                Button(enabled = !changed && !busy, onClick = onSyncNow, shape = buttonShape) { Text("同步上次阅读") }
             }
             InlineHelp("验证连接不上传、不改变上次成功时间；只有落盘并确认无待传才算已同步。")
             if (message.isNotEmpty()) {

@@ -2,6 +2,7 @@ package yuedu.app
 
 import android.os.Bundle
 import android.provider.OpenableColumns
+import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -15,6 +16,16 @@ import yuedu.libraryDriver
 class MainActivity:ComponentActivity(){
     private var selected:((String,()->InputStream)->Unit)?=null
     private var selectedLegacy:((File)->Unit)?=null
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val handler = VolumeKeys.handler
+        if (handler != null && (event.keyCode == KeyEvent.KEYCODE_VOLUME_UP || event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN)) {
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                handler(if (event.keyCode == KeyEvent.KEYCODE_VOLUME_UP) -1 else 1)
+            }
+            return true
+        }
+        return super.dispatchKeyEvent(event)
+    }
     override fun onCreate(savedInstanceState:Bundle?){
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()

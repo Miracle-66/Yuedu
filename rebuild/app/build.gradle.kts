@@ -37,7 +37,7 @@ kotlin {
 }
 android {
     namespace="yuedu.app"; compileSdk=35
-    defaultConfig { applicationId="dev.personal.yuedu"; minSdk=26; targetSdk=35; versionCode=12; versionName="0.12" }
+    defaultConfig { applicationId="dev.personal.yuedu"; minSdk=26; targetSdk=35; versionCode=13; versionName="0.13" }
     compileOptions { sourceCompatibility=JavaVersion.VERSION_17; targetCompatibility=JavaVersion.VERSION_17 }
 }
 compose.desktop { application {
@@ -45,7 +45,7 @@ compose.desktop { application {
     nativeDistributions {
         targetFormats(TargetFormat.Msi)
         packageName="Yuedu"
-        packageVersion="0.12.0"
+        packageVersion="0.13.0"
         includeAllModules=true
         windows { shortcut=true; menuGroup="Yuedu"; dirChooser=true; perUserInstall=true }
     }

@@ -29,17 +29,19 @@ import androidx.compose.ui.unit.sp
 import yuedu.ShelfRow
 import yuedu.StatsRepository
 
-private const val DAY = 86_400_000L
 
 @Composable
 fun StatsScreen(shelf: List<ShelfRow>, stats: StatsRepository, device: String, modifier: Modifier = Modifier) {
     val m = LocalMetrics.current
     val s = MaterialTheme.colorScheme
     val now = System.currentTimeMillis()
-    val dayStart = now / DAY * DAY
+    val zone=java.time.ZoneId.systemDefault()
+    val date=java.time.Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
+    fun start(back:Int)=date.minusDays(back.toLong()).atStartOfDay(zone).toInstant().toEpochMilli()
+    val dayStart=start(0)
     val sessions = remember(shelf) { stats.sessions() }
     val today = stats.sinceMs(dayStart)
-    val week = stats.sinceMs(dayStart - 6 * DAY)
+    val week = stats.sinceMs(start(6))
     val total = stats.totalMs()
     val titles = remember(shelf) { shelf.associate { it.bookId to it.title } }
     val byBook = remember(sessions) {
@@ -47,10 +49,11 @@ fun StatsScreen(shelf: List<ShelfRow>, stats: StatsRepository, device: String, m
             .map { (book, list) -> Triple(book, list.sumOf { it.activeMs }, list.size) }
             .sortedByDescending { it.second }
     }
-    val days = remember(sessions) {
+    val days = remember(sessions,date,zone) {
         (6 downTo 0).map { back ->
-            val from = dayStart - back * DAY
-            val ms = sessions.filter { it.startedMs >= from && it.startedMs < from + DAY }.sumOf { it.activeMs }
+            val from = start(back)
+            val until=start(back-1)
+            val ms = sessions.filter { it.startedMs >= from && it.startedMs < until }.sumOf { it.activeMs }
             from to ms
         }
     }

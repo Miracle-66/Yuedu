@@ -16,14 +16,17 @@ class StatsRepository(val db:LibraryDatabase,val device:String,val idleLimitMs:L
     private var day:Long=-1
     private var paused=false
 
-    private fun dayOf(ms:Long)=ms/86_400_000L
+    private fun dayOf(ms:Long)=java.time.Instant.ofEpochMilli(ms).atZone(java.time.ZoneId.systemDefault()).toLocalDate().toEpochDay()
 
     fun tick(now:Long,foreground:Boolean,interacted:Boolean,bookId:String){
         if(id!=null){
             if(book!=bookId){ flush(); close(); return }
             if(!foreground){ flush(); paused=true; return }
-            if(paused){ paused=false; lastTick=now; if(interacted) lastInteraction=now; flush(); return }
-            if(dayOf(now)!=day){ flush(); close(); begin(now,bookId) }
+            if(dayOf(now)!=day){
+                val resume=interacted || (!paused && now-lastInteraction<=idleLimitMs)
+                flush(); close(); if(resume) begin(now,bookId)
+            }
+            else if(paused){ paused=false; lastTick=now; if(interacted) lastInteraction=now; flush(); return }
             else if(now-lastInteraction>idleLimitMs){ flush(); close(); return }
             else { active+=(now-lastTick).coerceAtLeast(0); lastTick=now }
         } else {
@@ -38,6 +41,7 @@ class StatsRepository(val db:LibraryDatabase,val device:String,val idleLimitMs:L
         lastTick=now; lastInteraction=now; day=dayOf(now); paused=false
     }
     private fun close(){ id=null; book=null; active=0; paused=false }
+    fun finishBook(bookId:String){ if(book==bookId){ flush(); close() } }
     fun flush(){
         val s=id?:return
         if(active>0) db.libraryQueries.upsertSession(s,book!!,device,started,active)

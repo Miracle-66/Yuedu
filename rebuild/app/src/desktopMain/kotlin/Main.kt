@@ -2,6 +2,7 @@ package yuedu.app
 
 import androidx.compose.ui.Alignment
 import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.*
@@ -13,7 +14,10 @@ import yuedu.libraryDriver
 private val LocalWindow=staticCompositionLocalOf<WindowState?> { null }
 
 @Composable
-fun ReaderWindow(full:Boolean, night:Boolean, back:()->Unit) {
+fun stableBarsPadding(): Modifier = Modifier
+
+@Composable
+fun ReaderWindow(full:Boolean, night:Boolean, reading:Boolean, volumeTurn:Boolean, onTurn:(Int)->Unit, back:()->Unit) {
     val state=LocalWindow.current ?: return
     DisposableEffect(state,full) {
         val old=state.placement
@@ -32,7 +36,7 @@ fun main()=application {
     )
     Window(onCloseRequest=::exitApplication,title="阅川",state=state) {
         CompositionLocalProvider(LocalWindow provides state) {
-        App(repo,dir,"desktop",File(home,".yuedu-lab"),version="0.12",pick={ onPicked ->
+        App(repo,dir,"desktop",File(home,".yuedu-lab"),version="0.13",pick={ onPicked ->
             val dialog=FileDialog(window,"TXT",FileDialog.LOAD)
             dialog.isVisible=true
             dialog.files.firstOrNull()?.let{f-> onPicked(f.name){f.inputStream()} }

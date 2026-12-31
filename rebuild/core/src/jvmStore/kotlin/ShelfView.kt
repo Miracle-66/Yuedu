@@ -22,9 +22,10 @@ fun readBookMeta(db: LibraryDatabase, profile: String): Map<String, BookMeta> {
         out[book] = BookMeta(lastReadMs = row.lastMs)
     }
     val gson = Gson()
+    val books=db.libraryQueries.shelf().executeAsList().associate { it.editionId to it.bookId }
     db.libraryQueries.checkpointsOfProfile(profile).executeAsList().forEach { row ->
         val edition = row.edition ?: return@forEach
-        val book = db.libraryQueries.editionById(edition).executeAsOneOrNull()?.book ?: return@forEach
+        val book = books[edition] ?: return@forEach
         val base = out[book] ?: BookMeta()
         val st = runCatching { gson.fromJson(row.state_json, State::class.java) }.getOrNull()
         out[book] =
