@@ -90,6 +90,9 @@ DELETE FROM book WHERE id = ?;
 chapters:
 SELECT start, title FROM chapter WHERE edition = ? AND ruleset = ? ORDER BY start;
 
+chapterIndexCount:
+SELECT COUNT(*) FROM chapter WHERE edition = ? AND ruleset = ?;
+
 insertChapter:
 INSERT INTO chapter(edition,ruleset,start,title) VALUES(?,?,?,?);
 

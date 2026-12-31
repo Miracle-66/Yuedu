@@ -71,6 +71,17 @@ class Endpoint(val url:String,private val token:String,val account:String) {
 // Single owner per profile + edition. Run on IO, never hold the journal lock over HTTP.
 class Sync(val journal:Journal,val endpoint:Endpoint,val device:String) {
     private val busy=AtomicBoolean()
+    // Read-only refresh: pull the remote head and observe it locally, never upload local dirty state.
+    fun pull():State {
+        check(busy.compareAndSet(false,true))
+        try {
+            val s=journal.state
+            require(s.profile==endpoint.profile)
+            if(s.pending!=null) return s
+            val h=endpoint.call(s.edition).second
+            return journal.change { it.observe(h) }
+        } finally {busy.set(false)}
+    }
     fun run():State {
         check(busy.compareAndSet(false,true))
         try {

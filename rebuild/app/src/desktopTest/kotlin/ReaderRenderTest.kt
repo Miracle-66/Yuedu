@@ -167,6 +167,25 @@ class ReaderRenderTest {
         } finally { desktop.close() }
     }
 
+    @Test fun opensSinglePageWithoutMarkingRead() {
+        val file=File.createTempFile("single",".txt")
+        val text="一篇还没读的文章。".repeat(12)
+        file.writeText(text)
+        val book=BookFile(file,BookIndex(listOf(Block(0,0)),text.length,file.length()))
+        val rules=Rules.load("""{"version":1,"rules":[]}""")
+        var pos by mutableStateOf(0)
+        val scene=ImageComposeScene(390,844) {
+            YTheme(Platform.Android,false) {
+                Reader(book,rules,"v1-single",pos,defaultPrefs(false),"id",emptyList(),
+                    {pos=it},{},{},emptyList(),"短篇",null,true,false,null,{},{},{})
+            }
+        }
+        try {
+            repeat(10){scene.render().close();Thread.sleep(40)}
+            assertEquals(0,pos,"opening a single-page book must not mark it read")
+        } finally { scene.close(); file.delete() }
+    }
+
     @Test fun shelf() {
         val books=listOf("山海之间","星海","长安旧事","林深见鹿","潮汐","银河来信","夜航","远山").mapIndexed { i,t->
             ShelfRow("$i",t,"local","$i",100,"sample",null)
@@ -231,7 +250,7 @@ class ReaderRenderTest {
                     YTheme(platform,false) { androidx.compose.material3.Surface(color=androidx.compose.material3.MaterialTheme.colorScheme.background) {
                         SettingsScreen(prefs=defaultPrefs(!mobile),onPrefs={},url="",onUrl={},token="",onToken={},device=dev,
                             busy=false,message="",waiting=emptyList(),onVerify={},onSyncNow={},onOpenRules={},dir=dir,
-                            books=emptyList(),version="0.10",
+                            books=emptyList(),version="0.12",
                             mig=MigrationUi("",{},false,null,null,null,{},{}))
                     } }
                 }

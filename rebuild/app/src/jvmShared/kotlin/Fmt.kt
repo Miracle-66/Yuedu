@@ -38,3 +38,5 @@ fun ago(nowMs: Long, thenMs: Long?): String {
 }
 
 fun dayOf(ms: Long): Long = ms / DAY
+
+fun clockText(nowMs: Long): String = SimpleDateFormat("HH:mm", Locale.ROOT).format(Date(nowMs))

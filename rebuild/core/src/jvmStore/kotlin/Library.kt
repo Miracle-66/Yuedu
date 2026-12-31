@@ -38,7 +38,13 @@ class LibraryRepository(driver:SqlDriver,val root:File) {
         return BookFile(f,BookIndex.load(idx))
     }
     fun chapters(edition:String,ruleset:String):List<ChapterRow> =
-        db.libraryQueries.chapters(edition,ruleset).executeAsList().map{ChapterRow(it.start.toInt(),it.title)}
+        db.libraryQueries.chapters(edition,ruleset).executeAsList()
+            .map{ChapterRow(it.start.toInt(),it.title)}.filter{it.start>=0}
+
+    // True once the chapter index has been built for this edition+ruleset, even if the book has zero chapters
+    // (a sentinel row at start=-1 records that scan happened).
+    fun chapterIndexed(edition:String,ruleset:String):Boolean =
+        db.libraryQueries.chapterIndexCount(edition,ruleset).executeAsOne()>0
 
     fun rebuildChapters(edition:String,rules:Rules){
         val bf=open(edition)?:return
@@ -48,6 +54,7 @@ class LibraryRepository(driver:SqlDriver,val root:File) {
         db.transaction{
             db.libraryQueries.deleteChapters(edition,key)
             rows.forEach{ db.libraryQueries.insertChapter(edition,key,it.start.toLong(),it.title) }
+            if(rows.isEmpty()) db.libraryQueries.insertChapter(edition,key,-1L,"")
         }
     }
 

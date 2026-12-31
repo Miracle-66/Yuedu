@@ -13,7 +13,7 @@ import yuedu.libraryDriver
 private val LocalWindow=staticCompositionLocalOf<WindowState?> { null }
 
 @Composable
-fun ReaderWindow(full:Boolean, brightness:Float, back:()->Unit) {
+fun ReaderWindow(full:Boolean, night:Boolean, back:()->Unit) {
     val state=LocalWindow.current ?: return
     DisposableEffect(state,full) {
         val old=state.placement
@@ -32,7 +32,7 @@ fun main()=application {
     )
     Window(onCloseRequest=::exitApplication,title="阅川",state=state) {
         CompositionLocalProvider(LocalWindow provides state) {
-        App(repo,dir,"desktop",File(home,".yuedu-lab"),version="0.10",pick={ onPicked ->
+        App(repo,dir,"desktop",File(home,".yuedu-lab"),version="0.12",pick={ onPicked ->
             val dialog=FileDialog(window,"TXT",FileDialog.LOAD)
             dialog.isVisible=true
             dialog.files.firstOrNull()?.let{f-> onPicked(f.name){f.inputStream()} }

@@ -29,32 +29,12 @@ internal fun RoundTool(icon:YGlyph,label:String,click:()->Unit) {
 }
 
 @Composable
-internal fun BoxScope.Brightness(value:Float, change:(Float)->Unit) {
-    val ink=MaterialTheme.colorScheme.onSurface
-    val shape=RoundedCornerShape(24.dp)
-    Column(Modifier.align(Alignment.CenterStart).padding(12.dp).shadow(6.dp,shape,clip=false).clip(shape)
-        .background(MaterialTheme.colorScheme.surface)
-        .border(1.dp,ink.copy(.10f),shape).padding(horizontal=10.dp,vertical=12.dp), horizontalAlignment=Alignment.CenterHorizontally) {
-        YIcon(YGlyph.Sun,ink.copy(.8f),16.dp)
-        Box(Modifier.height(148.dp).width(24.dp).pointerInput(Unit) {
-            detectTapGestures { change(1-it.y/size.height) }
-        }.pointerInput(Unit) {
-            detectVerticalDragGestures { p,_ -> change((1-p.position.y/size.height).coerceIn(0f,1f)) }
-        },contentAlignment=Alignment.BottomCenter) {
-            Box(Modifier.fillMaxHeight().width(4.dp).clip(CircleShape).background(ink.copy(.12f)))
-            Box(Modifier.fillMaxHeight(if(value<0) .5f else value).width(4.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary))
-        }
-        YIcon(YGlyph.Moon,ink.copy(.8f),16.dp)
-    }
-}
-
-@Composable
-internal fun RowScope.Seek(pos:Int,start:Int,end:Int,jump:(Int)->Unit) {
+internal fun RowScope.Seek(pos:Int,start:Int,end:Int,jump:(Int)->Unit,percent:Boolean=true) {
     var drag by remember(start,end){mutableStateOf<Float?>(null)}
     val fraction=drag ?: ((pos-start).toFloat()/(end-start).coerceAtLeast(1)).coerceIn(0f,1f)
     SlimSlider(fraction,{drag=it},Modifier.weight(1f),enabled=end>start,
         finish={ drag?.let { jump(seekPosition(it,start,end)) };drag=null })
-    Text("${(fraction*100).roundToInt()}%",fontSize=12.sp,modifier=Modifier.width(42.dp))
+    if(percent) Text("${(fraction*100).roundToInt()}%",fontSize=12.sp,modifier=Modifier.width(42.dp))
 }
 
 @Composable
@@ -65,21 +45,18 @@ internal fun BoxScope.ReaderPanel(name:String,title:String,close:()->Unit,hover:
     val m=LocalMetrics.current
     val s=MaterialTheme.colorScheme
     val tabs=listOf("目录","书签","全文搜索")
-    val nav=name in tabs
+    val nav=desktop && name in tabs
     Box(Modifier.matchParentSize().clickable(remember {MutableInteractionSource()},null){close()})
     val shape=if(desktop) RoundedCornerShape(14.dp) else RoundedCornerShape(topStart=20.dp,topEnd=20.dp)
     val size=if(desktop) Modifier.align(if(nav) Alignment.CenterStart else Alignment.CenterEnd)
         .padding(vertical=10.dp).width(m.drawerW).fillMaxHeight()
         else Modifier.align(Alignment.BottomCenter).fillMaxWidth().fillMaxHeight(when(name){
-            "背景","同步","设置" -> .34f
-            "界面" -> .66f
+            "同步" -> .34f
+            "排版" -> .74f
             else -> .82f
         })
     Surface(size.imePadding().watchHover(hover),shape=shape,shadowElevation=if(desktop) 14.dp else 0.dp,color=s.surface) {
         Column(Modifier.fillMaxSize().padding(horizontal=16.dp)) {
-            if(!desktop && !nav) Box(Modifier.fillMaxWidth().padding(top=8.dp),contentAlignment=Alignment.Center) {
-                Box(Modifier.width(32.dp).height(4.dp).clip(RoundedCornerShape(2.dp)).background(s.onSurface.copy(.16f)))
-            }
             Row(Modifier.fillMaxWidth().height(50.dp),verticalAlignment=Alignment.CenterVertically) {
                 Text(if(nav) title else name,Modifier.weight(1f),maxLines=1,overflow=TextOverflow.Ellipsis,
                     style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.SemiBold)
@@ -104,9 +81,59 @@ internal fun BoxScope.ReaderPanel(name:String,title:String,close:()->Unit,hover:
                 else -> Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom=18.dp)) {
                     when(name){
                         "同步" -> sync()
-                        "设置" -> ReadingOptions(prefs,change)
-                        "背景" -> Themes(prefs,change)
-                        else -> { TypeControls(prefs,change); if(desktop) ReadingOptions(prefs,change) }
+                        else -> { TypeControls(prefs,change); ReadingOptions(prefs,change) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun AndroidTocOverlay(bookTitle:String,chapters:List<ChapterRow>,chapter:Int,
+                               close:()->Unit,jump:(Int)->Unit) {
+    val s=MaterialTheme.colorScheme
+    var query by remember { mutableStateOf("") }
+    val q=query.trim()
+    val list=remember(chapters,q){
+        val all=chapters.mapIndexed { i,c -> i to c }
+        if(q.isEmpty()) all else all.filter { it.second.title.contains(q,ignoreCase=true) }
+    }
+    val listState=rememberLazyListState()
+    LaunchedEffect(q,chapters) {
+        val target=if(q.isEmpty()) chapter.coerceAtLeast(0) else 0
+        runCatching { listState.scrollToItem(target) }
+    }
+    Surface(Modifier.fillMaxSize(),color=s.background) {
+        Column(Modifier.fillMaxSize()) {
+            Row(Modifier.fillMaxWidth().padding(start=4.dp,end=8.dp),verticalAlignment=Alignment.CenterVertically) {
+                YIconButton(YGlyph.Back,"返回正文",close)
+                Column(Modifier.weight(1f)) {
+                    Text(bookTitle,maxLines=1,overflow=TextOverflow.Ellipsis,
+                        style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.SemiBold)
+                    Text("${chapters.size} 章",fontSize=11.sp,color=s.onSurfaceVariant)
+                }
+            }
+            OutlinedTextField(query,{query=it},Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=6.dp),
+                singleLine=true,placeholder={Text("搜索章节")},
+                leadingIcon={YIcon(YGlyph.Search,s.onSurfaceVariant,18.dp)},
+                trailingIcon={ if(query.isNotEmpty()) { YIconButton(YGlyph.Close,"清空",{query=""},size=32.dp) } })
+            Box(Modifier.fillMaxWidth().height(1.dp).background(s.onSurface.copy(.08f)))
+            when {
+                chapters.isEmpty() -> Box(Modifier.padding(16.dp)) { InlineHelp("当前规则未识别到章节") }
+                list.isEmpty() -> Box(Modifier.padding(16.dp)) { InlineHelp("没有匹配的章节") }
+                else -> LazyColumn(state=listState,modifier=Modifier.fillMaxSize()) {
+                    items(list.size) { idx ->
+                        val (i,c)=list[idx]
+                        val cur=i==chapter
+                        Row(Modifier.fillMaxWidth().clickable { jump(c.start) }
+                            .padding(horizontal=16.dp,vertical=13.dp),verticalAlignment=Alignment.CenterVertically) {
+                            Text("${i+1}",Modifier.width(34.dp),fontSize=12.sp,
+                                color=if(cur) s.primary else s.onSurfaceVariant,maxLines=1)
+                            Text(c.title,Modifier.weight(1f),maxLines=1,overflow=TextOverflow.Ellipsis,
+                                color=if(cur) s.primary else s.onSurface,fontSize=14.sp,
+                                fontWeight=if(cur) FontWeight.SemiBold else FontWeight.Normal)
+                        }
                     }
                 }
             }

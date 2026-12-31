@@ -53,3 +53,19 @@ internal fun pageStartBefore(from:Int, count:Int, height:Int, columns:Int, rowHe
 
 internal fun seekPosition(fraction:Float,start:Int,end:Int):Int =
     start+((end-start).coerceAtLeast(0)*fraction.coerceIn(0f,1f).toDouble()).toInt()
+
+internal data class PageInfo(val index:Int, val total:Int)
+
+// Page position of `row` inside a fully-loaded chapter whose row range is [startRow, endRow).
+// Returns null when the caller cannot prove the whole chapter is loaded, so a windowed page
+// count is never mistaken for the real chapter length.
+internal fun chapterPageInfo(row:Int,startRow:Int,endRow:Int,height:Int,columns:Int,
+                             rowHeight:(Int)->Int,gap:(Int)->Int,
+                             breakBefore:(Int)->Boolean={false}):PageInfo? {
+    if(endRow<=startRow || row<startRow || row>=endRow) return null
+    val pages=columnStarts(endRow-startRow,height,{rowHeight(startRow+it)},{gap(startRow+it)},
+        {breakBefore(startRow+it)},columns)
+        .filterIndexed { i,_ -> i % columns == 0 }.map { it+startRow }
+    val idx=pages.indexOfLast { it<=row }
+    return if(idx<0) null else PageInfo(idx+1,pages.size)
+}

@@ -1,0 +1,7 @@
+// Temporary external test sources, no edits to the checkout.
+def auditRoot = new File(System.getProperty('auditRoot'))
+gradle.beforeProject { p ->
+    if (p.name in ['app','core']) p.afterEvaluate {
+        p.kotlin.sourceSets.desktopTest.kotlin.srcDir(new File(auditRoot,p.name))
+    }
+}

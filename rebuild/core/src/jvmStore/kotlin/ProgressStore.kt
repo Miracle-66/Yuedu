@@ -14,22 +14,16 @@ class CheckpointStore(val db:LibraryDatabase,val profile:String,val edition:Stri
 
 // Single owner per profile + edition; UI only reads state or dispatches commands.
 class ProgressHolder(val repo:LibraryRepository,val device:String) {
-    private var key:String?=null
-    private var journal:Journal?=null
+    private val journals=HashMap<String,Journal>()
     private val busy=AtomicBoolean(false)
 
     @Synchronized fun open(profile:String,edition:String,units:Int):Journal {
         val k="$profile|$edition"
-        if(k!=key||journal==null){
-            val store=CheckpointStore(repo.db,profile,edition)
-            journal=Journal.open(store,State(profile,edition,units))
-            key=k
-        }
-        return journal!!
-    }
-    @Synchronized fun change(f:(State)->State):State {
-        val j=journal?:error("未打开书籍")
-        return j.change(f)
+        journals[k]?.let{ return it }
+        val store=CheckpointStore(repo.db,profile,edition)
+        val j=Journal.open(store,State(profile,edition,units))
+        journals[k]=j
+        return j
     }
     fun sync(j:Journal,endpoint:Endpoint):State {
         check(busy.compareAndSet(false,true)){"同步进行中"}

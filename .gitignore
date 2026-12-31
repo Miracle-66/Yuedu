@@ -29,10 +29,12 @@ release/
 .env.*
 /rebuild/server/.env
 
-# 原生增量包解压目录、归档包与本地示例截图
+# 原生增量包解压目录、归档包、示例截图与审计截图/参考源码副本
 /.native-01/
-/Yuedu-Native-01.zip
-/示例.jpg
+/Yuedu-*.zip
+/示例*.jpg
+/build-logs/**/*.png
+/build-logs/legado/
 /rebuild/build-logs/phone-*-prefs-*.json
 *.exe
 .cxx/

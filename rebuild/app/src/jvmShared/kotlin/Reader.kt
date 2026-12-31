@@ -15,7 +15,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.input.pointer.*
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
@@ -38,11 +41,11 @@ fun Reader(bf:BookFile, rules:Rules, edition:String, initialPos:Int, prefs:Prefs
     var panel by remember { mutableStateOf("") }
     var auto by remember { mutableStateOf(false) }
     var full by remember { mutableStateOf(false) }
-    var brightness by remember { mutableStateOf(-1f) }
     var pinned by remember { mutableStateOf(false) }
     var hot by remember { mutableStateOf("") }
     var over by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf("") }
+    var moreMenu by remember { mutableStateOf(false) }
     val focus=remember { FocusRequester() }
     fun show(name:String, pin:Boolean=true) { panel=name; pinned=pin; hot=""; over=false }
     fun close()=show("",false)
@@ -50,7 +53,7 @@ fun Reader(bf:BookFile, rules:Rules, edition:String, initialPos:Int, prefs:Prefs
     fun jump(to:Int) { close(); val p=to.coerceIn(0,units); if(p!=pos) onMoved(p) }
     fun night()=onPrefs(if(theme.night) prefs.copy(theme=prefs.dayTheme) else prefs.copy(dayTheme=prefs.theme,theme="Night"))
     fun favorite()=onPrefs(prefs.copy(favorites=if(bookId in prefs.favorites) prefs.favorites-bookId else prefs.favorites+bookId))
-    ReaderWindow(full,brightness,::back)
+    ReaderWindow(full,theme.night,::back)
     LaunchedEffect(hot) { if(hot!="") { delay(500); show(hot,false) } }
     LaunchedEffect(notice) { if(notice!="") { delay(1800); notice="" } }
     LaunchedEffect(panel,over,pinned) { if(desktop && panel!="" && !over && !pinned) {delay(450); close()} }
@@ -76,13 +79,36 @@ fun Reader(bf:BookFile, rules:Rules, edition:String, initialPos:Int, prefs:Prefs
     MaterialTheme(colorScheme=colors.copy(surface=theme.bg,onSurface=ink,onSurfaceVariant=ink.copy(.75f),
         surfaceVariant=ink.copy(.055f),primaryContainer=accent.copy(.13f),onPrimaryContainer=accent,
         secondaryContainer=ink.copy(.13f),onSecondaryContainer=accent)) {
-        BoxWithConstraints(Modifier.fillMaxSize().background(theme.bg)) {
+        val wheelTurn=remember { arrayOfNulls<(Int)->Unit>(1) }
+        val wheelGate=remember { longArrayOf(0L) }
+        // Wheel page-turn lives on the reader root so the edge hover hot-zones (top/bottom/left/right)
+        // can't swallow scroll; panels and scroll mode consume their own events first.
+        val rootWheel=if(desktop) Modifier.pointerInput(Unit) {
+            awaitPointerEventScope {
+                while(true) {
+                    val e=awaitPointerEvent()
+                    if(e.type==PointerEventType.Scroll && panel=="" && !prefs.scroll && e.changes.none{it.isConsumed}) {
+                        val dy=e.changes.firstOrNull()?.scrollDelta?.y ?: 0f
+                        if(dy!=0f) {
+                            e.changes.forEach { it.consume() }
+                            val now=System.currentTimeMillis()
+                            if(now-wheelGate[0]>110) { wheelGate[0]=now; wheelTurn[0]?.invoke(if(dy>0) 1 else -1) }
+                        }
+                    }
+                }
+            }
+        } else Modifier
+        BoxWithConstraints(Modifier.fillMaxSize().background(theme.bg)
+            .then(if(desktop) Modifier else Modifier.statusBarsPadding().navigationBarsPadding())
+            .then(rootWheel)) {
             val count=if(desktop && !prefs.scroll && maxWidth>=700.dp) prefs.columns.coerceIn(1,2) else 1
             val margin=prefs.marginDp.coerceIn(4,64).dp
-            val vertical=if(desktop) 46.dp else 32.dp
+            val vTop=if(desktop) 46.dp else 8.dp
+            val footerH=if(desktop) 0.dp else 26.dp
+            val vBottom=if(desktop) 46.dp else footerH+6.dp
             val gap=if(count==2) 48.dp else 0.dp
             val width=with(density){ ((maxWidth-margin*2-gap)/count).toPx().toInt().coerceAtLeast(1) }
-            val height=with(density){ (maxHeight-vertical*2).roundToPx().coerceAtLeast(1) }
+            val height=with(density){ (maxHeight-vTop-vBottom).roundToPx().coerceAtLeast(1) }
             val para=with(density){ prefs.paragraph.dp.roundToPx() }
             val endMarker=if(lines.isNotEmpty() && last>=units) units else -1
             val rows=remember(lines,measurer,width,para,prefs.fontSize,prefs.lineSpacing,prefs.typeface,prefs.bold,
@@ -113,13 +139,9 @@ fun Reader(bf:BookFile, rules:Rules, edition:String, initialPos:Int, prefs:Prefs
                     jump(if(cursor==at && first>0) first-1 else rows[cursor].source)
                 }
             }
-            val endReached=rows.isNotEmpty() && last>=units && starts.getOrNull(count)==null
-            LaunchedEffect(endReached,pos,prefs.scroll) {
-                if(!prefs.scroll && endReached && pos<units) jump(units)
-            }
             val turnRef=remember { arrayOfNulls<(Int)->Unit>(1) }
             turnRef[0]=::turn
-            val wheelGate=remember { longArrayOf(0L) }
+            wheelTurn[0]=::turn
             val foreground=androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
             LaunchedEffect(auto,pos,panel,prefs.autoSeconds,state?.conflict,rows.isEmpty(),foreground) {
                 if(auto && foreground && panel=="" && state?.conflict==null && rows.isNotEmpty()) { delay(prefs.autoSeconds*1000L);turnRef[0]?.invoke(1) }
@@ -144,21 +166,7 @@ fun Reader(bf:BookFile, rules:Rules, edition:String, initialPos:Int, prefs:Prefs
                     detectHorizontalDragGestures(onDragStart={dx=0f},onDragEnd={
                         if(kotlin.math.abs(dx)>38.dp.toPx()) turnRef[0]?.invoke(if(dx<0) 1 else -1)
                     }) { change,d -> change.consume();dx+=d }
-                }).then(if(desktop && !prefs.scroll) Modifier.pointerInput(Unit) {
-                    awaitPointerEventScope {
-                        while(true) {
-                            val e=awaitPointerEvent()
-                            if(e.type==PointerEventType.Scroll) {
-                                val dy=e.changes.firstOrNull()?.scrollDelta?.y ?: 0f
-                                if(dy!=0f) {
-                                    e.changes.forEach { it.consume() }
-                                    val now=System.currentTimeMillis()
-                                    if(now-wheelGate[0]>110) { wheelGate[0]=now; turnRef[0]?.invoke(if(dy>0) 1 else -1) }
-                                }
-                            }
-                        }
-                    }
-                } else Modifier).padding(horizontal=margin,vertical=vertical)
+                }).padding(start=margin,end=margin,top=vTop,bottom=vBottom)
             LaunchedEffect(panel,prefs.scroll) { if(desktop && panel=="") focus.requestFocus() }
             if(prefs.scroll) {
                 val list=rememberLazyListState()
@@ -185,16 +193,36 @@ fun Reader(bf:BookFile, rules:Rules, edition:String, initialPos:Int, prefs:Prefs
                     for(i in from until (starts.getOrNull(c+1) ?: rows.size)) VisualText(rows[i],ink)
                 } }
             }
-            if(count==2) Box(Modifier.align(Alignment.Center).padding(vertical=vertical).fillMaxHeight().width(1.dp).background(ink.copy(.09f)))
-            if(!desktop && panel!="") Box(Modifier.matchParentSize().background(Color.Black.copy(.32f)))
+            if(count==2) Box(Modifier.align(Alignment.Center).padding(top=vTop,bottom=vBottom).fillMaxHeight().width(1.dp).background(ink.copy(.09f)))
+            // Bottom reading-info line (Android only): time · chapter/page · total% · battery.
+            if(!desktop) {
+                val chapterPages=remember(rows,raw,start,end,height,count,first,last,units){
+                    if(rows.isEmpty()) null
+                    else if(first<=start && (last>=end || end>=units)) {
+                        val sr=rows.indexOfFirst { it.source>=start }
+                        val er=rows.indexOfFirst { it.source>=end }.let { if(it<0) rows.size else it }
+                        if(sr>=0 && er>sr) chapterPageInfo(raw,sr,er,height,count,{rows[it].height},{rows[it].gap},{rows[it].chapter}) else null
+                    } else null
+                }
+                val chTitle=chapters.getOrNull(chapter)?.title?.trim().orEmpty()
+                val pageText=when {
+                    chapterPages!=null -> "第 ${chapterPages.index}/${chapterPages.total} 页"
+                    end>start && pos in start until end -> "本章 "+(((pos-start)*100)/(end-start)).coerceIn(0,100)+"%"
+                    else -> ""
+                }
+                Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(footerH).padding(horizontal=margin)) {
+                    ReaderFooter(ink,pos,units,chTitle.ifBlank { bookTitle },pageText)
+                }
+            }
+            if(!desktop && panel!="") Box(Modifier.matchParentSize().background(Color.Black.copy(.20f)))
             if(failure!=null) Text(failure.orEmpty(),Modifier.align(Alignment.Center),color=colors.error)
-            if(notice!="") Surface(Modifier.align(Alignment.BottomCenter).padding(bottom=if(desktop) 56.dp else 44.dp),
+            if(notice!="") Surface(Modifier.align(Alignment.BottomCenter).padding(bottom=if(desktop) 56.dp else footerH+18.dp),
                 shape=RoundedCornerShape(18.dp),color=ink.copy(.82f)) {
                 Text(notice,Modifier.padding(horizontal=14.dp,vertical=7.dp),color=theme.bg,fontSize=13.sp)
             }
             if(desktop && panel=="") {
                 fun hover(name:String,inside:Boolean){ if(inside) hot=name else if(hot==name) hot="" }
-                listOf("top","bottom","目录","界面").forEachIndexed { i,name ->
+                listOf("top","bottom","目录","排版").forEachIndexed { i,name ->
                     val target=when(i){
                         0->Modifier.align(Alignment.TopCenter).fillMaxWidth().height(40.dp)
                         1->Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(40.dp)
@@ -207,66 +235,99 @@ fun Reader(bf:BookFile, rules:Rules, edition:String, initialPos:Int, prefs:Prefs
             }
             if(panel=="menu" || panel=="top") {
                 Column(Modifier.align(Alignment.TopCenter).fillMaxWidth().watchHover {over=it}
-                    .background(theme.bg.copy(if(desktop) .95f else .98f))) {
+                    .background(theme.bg.copy(if(desktop) .95f else 1f))) {
                     Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically) {
                         YIconButton(YGlyph.Back,"返回书架",onBack)
-                        YIconButton(YGlyph.Bookmark,"添加书签",{onBookmark(pos);show("书签")})
-                        if(desktop) YIconButton(if(full) YGlyph.ExitFull else YGlyph.Full,"切换全屏",{full=!full})
-                        Spacer(Modifier.weight(1f))
-                        if(desktop){
+                        if(desktop) {
+                            YIconButton(YGlyph.Bookmark,"添加书签",{onBookmark(pos);show("书签")})
+                            YIconButton(if(full) YGlyph.ExitFull else YGlyph.Full,"切换全屏",{full=!full})
+                            Spacer(Modifier.weight(1f))
                             YIconButton(YGlyph.Toc,"目录",{show("目录")})
                             YIconButton(YGlyph.Search,"全文搜索",{show("全文搜索")})
-                        }
-                        YIconButton(YGlyph.Heart,"收藏",::favorite,tint=if(bookId in prefs.favorites) accent else ink.copy(.7f))
-                        YIconButton(YGlyph.Sync,"同步状态",{show("同步")})
-                        if(desktop){
+                            YIconButton(YGlyph.Heart,"收藏",::favorite,tint=if(bookId in prefs.favorites) accent else ink.copy(.7f))
+                            YIconButton(YGlyph.Sync,"同步状态",{show("同步")})
                             YIconButton(if(theme.night) YGlyph.Sun else YGlyph.Moon,"昼夜切换",::night)
-                            YIconButton(YGlyph.Type,"排版",{show("界面")})
+                            YIconButton(YGlyph.Type,"排版",{show("排版")})
+                        } else {
+                            Text(bookTitle,Modifier.weight(1f).padding(horizontal=10.dp),maxLines=1,
+                                overflow=TextOverflow.Ellipsis,fontSize=16.sp,fontWeight=FontWeight.SemiBold,color=ink)
+                            val conflict=state?.conflict!=null
+                            if(conflict || syncError!=null) {
+                                Box(Modifier.clip(RoundedCornerShape(8.dp)).background(colors.error.copy(.14f))
+                                    .clickable { show("同步") }.padding(horizontal=8.dp,vertical=4.dp)) {
+                                    Text(if(conflict) "进度冲突" else "同步异常",color=colors.error,fontSize=11.sp)
+                                }
+                            }
+                            Box {
+                                YIconButton(YGlyph.More,"更多",{moreMenu=true},tint=ink.copy(.72f))
+                                DropdownMenu(expanded=moreMenu,onDismissRequest={moreMenu=false}) {
+                                    val fav=bookId in prefs.favorites
+                                    DropdownMenuItem(text={Text(if(fav) "取消收藏" else "收藏")},
+                                        leadingIcon={YIcon(YGlyph.Heart,if(fav) accent else ink.copy(.7f),18.dp)},
+                                        onClick={favorite();moreMenu=false})
+                                    DropdownMenuItem(text={Text("同步状态")},
+                                        leadingIcon={YIcon(YGlyph.Sync,ink.copy(.7f),18.dp)},
+                                        onClick={moreMenu=false;show("同步")})
+                                }
+                            }
                         }
                     }
+                    if(!desktop) Text(chapters.getOrNull(chapter)?.title?.trim().orEmpty(),
+                        Modifier.fillMaxWidth().padding(start=16.dp,end=16.dp,bottom=6.dp),
+                        maxLines=1,overflow=TextOverflow.Ellipsis,fontSize=12.sp,color=ink.copy(.55f))
                     Box(Modifier.fillMaxWidth().height(1.dp).background(ink.copy(.07f)))
                 }
             }
             if(panel=="menu" || panel=="bottom") {
-                if(!desktop) Brightness(brightness){brightness=it}
                 Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().watchHover {over=it}
                     .background(theme.bg.copy(if(desktop) .95f else 1f),
                         if(desktop) RoundedCornerShape(0.dp) else RoundedCornerShape(topStart=20.dp, topEnd=20.dp))) {
                     Box(Modifier.fillMaxWidth().height(1.dp).background(ink.copy(.07f)))
                     Column(Modifier.padding(horizontal=12.dp)) {
-                        if(!desktop) {
-                            Box(Modifier.fillMaxWidth().padding(top=8.dp), contentAlignment=Alignment.Center) {
-                                Box(Modifier.width(32.dp).height(4.dp).clip(RoundedCornerShape(2.dp)).background(ink.copy(.16f)))
-                            }
-                            Row(Modifier.fillMaxWidth().padding(top=12.dp),horizontalArrangement=Arrangement.SpaceEvenly) {
-                                RoundTool(YGlyph.Search,"全文搜索"){show("全文搜索")}
-                                RoundTool(if(auto) YGlyph.Pause else YGlyph.Play,"自动翻页"){auto=!auto;close()}
-                                RoundTool(YGlyph.Bookmark,"书签"){show("书签")}
-                                RoundTool(if(theme.night) YGlyph.Sun else YGlyph.Moon,"昼夜切换",::night)
-                            }
-                        }
                         val local=!desktop && prefs.chapterSeek && end>start && pos<end
-                        Row(Modifier.padding(top=if(desktop) 4.dp else 6.dp),verticalAlignment=Alignment.CenterVertically) {
-                            YIconButton(YGlyph.SkipBack,"上一章",{ jump(chapters.getOrNull(chapter-1)?.start ?: 0) },enabled=pos>0)
+                        Row(Modifier.fillMaxWidth().padding(top=6.dp),verticalAlignment=Alignment.CenterVertically) {
+                            if(desktop) YIconButton(YGlyph.SkipBack,"上一章",{ jump(chapters.getOrNull(chapter-1)?.start ?: 0) },enabled=pos>0)
+                            else TextButton({ jump(chapters.getOrNull(chapter-1)?.start ?: 0) },enabled=pos>0,
+                                contentPadding=PaddingValues(horizontal=8.dp),modifier=Modifier.widthIn(min=64.dp)) {
+                                Text("上一章",fontSize=13.sp,color=if(pos>0) ink.copy(.8f) else ink.copy(.3f))
+                            }
                             if(desktop) YIconButton(YGlyph.Prev,"上一页",{turn(-1)})
-                            Seek(pos,if(local) start else 0,if(local) end-1 else units,::jump)
+                            Seek(pos,if(local) start else 0,if(local) end-1 else units,::jump,percent=desktop)
                             if(desktop) YIconButton(YGlyph.Next,"下一页",{turn(1)})
-                            YIconButton(YGlyph.SkipForward,"下一章",{jump(end)},enabled=end<units)
+                            if(desktop) YIconButton(YGlyph.SkipForward,"下一章",{jump(end)},enabled=end<units)
+                            else TextButton({ jump(end) },enabled=end<units,
+                                contentPadding=PaddingValues(horizontal=8.dp),modifier=Modifier.widthIn(min=64.dp)) {
+                                Text("下一章",fontSize=13.sp,color=if(end<units) ink.copy(.8f) else ink.copy(.3f))
+                            }
                         }
-                        if(!desktop) Row(Modifier.fillMaxWidth().padding(top=4.dp, bottom=8.dp),horizontalArrangement=Arrangement.SpaceAround) {
-                            listOf("目录" to YGlyph.Toc,"背景" to YGlyph.Palette,"界面" to YGlyph.Type,"设置" to YGlyph.Settings).forEach { (name,icon)->
-                                Column(Modifier.clip(RoundedCornerShape(10.dp)).clickable {show(name)}.padding(horizontal=16.dp, vertical=6.dp),
-                                    horizontalAlignment=Alignment.CenterHorizontally) {
-                                    YIcon(icon,ink.copy(.82f),22.dp)
-                                    Spacer(Modifier.height(3.dp))
-                                    Text(name,fontSize=11.sp,color=ink.copy(.72f))
+                        if(!desktop) {
+                            val actions=listOf<Triple<YGlyph,String,()->Unit>>(
+                                Triple(YGlyph.Toc,"目录"){show("目录")},
+                                Triple(YGlyph.Type,"排版"){show("排版")},
+                                Triple(YGlyph.Bookmark,"书签"){show("书签")},
+                                Triple(YGlyph.Search,"搜索"){show("全文搜索")},
+                                Triple(if(auto) YGlyph.Pause else YGlyph.Play,if(auto) "暂停" else "自动"){auto=!auto},
+                                Triple(if(theme.night) YGlyph.Sun else YGlyph.Moon,"夜间"){night()}
+                            )
+                            Row(Modifier.fillMaxWidth().padding(start=6.dp,end=6.dp,top=8.dp,bottom=10.dp),
+                                horizontalArrangement=Arrangement.SpaceBetween) {
+                                actions.forEach { (icon,label,act) ->
+                                    val on=when(label){"夜间"->theme.night;"暂停"->true;else->false}
+                                    Column(Modifier.width(48.dp).clip(RoundedCornerShape(12.dp)).clickable {act()}.padding(vertical=6.dp),
+                                        horizontalAlignment=Alignment.CenterHorizontally) {
+                                        YIcon(icon,if(on) accent else ink.copy(.82f),22.dp)
+                                        Spacer(Modifier.height(4.dp))
+                                        Text(label,fontSize=11.sp,color=if(on) accent else ink.copy(.72f))
+                                    }
                                 }
                             }
                         }
                     }
                 }
             }
-            if(panel !in listOf("","menu","top","bottom")) {
+            if(!desktop && panel=="目录") {
+                AndroidTocOverlay(bookTitle,chapters,chapter,::close,::jump)
+            } else if(panel !in listOf("","menu","top","bottom")) {
                 ReaderPanel(panel,bookTitle,::close,{over=it},{show(it)},bf,chapters,chapter,bookmarks,::jump,prefs,onPrefs) {
                     SyncChip(state,offline,busy,syncError)
                     if(syncError!=null) Text(syncError,color=colors.error)
@@ -278,6 +339,20 @@ fun Reader(bf:BookFile, rules:Rules, edition:String, initialPos:Int, prefs:Prefs
                 confirmButton={TextButton({onChoose(false);close()}){Text("采用远端")}},
                 dismissButton={TextButton({onChoose(true);close()}){Text("保留本机")}}) }
         }
+    }
+}
+
+@Composable
+private fun ReaderFooter(ink:Color,pos:Int,units:Int,chapterTitle:String,pageText:String) {
+    var now by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) { while(true){ delay(15000); now=System.currentTimeMillis() } }
+    val battery=batteryPercent()
+    Row(Modifier.fillMaxSize(),verticalAlignment=Alignment.CenterVertically) {
+        Text(clockText(now),Modifier.width(48.dp),fontSize=11.sp,color=ink.copy(.62f),maxLines=1)
+        Text(if(pageText.isBlank()) chapterTitle else "$chapterTitle · $pageText",Modifier.weight(1f),
+            fontSize=11.sp,color=ink.copy(.62f),maxLines=1,overflow=TextOverflow.Ellipsis,textAlign=TextAlign.Center)
+        Text(buildString{ append(pct(pos,units)); if(battery!=null) append(" · ").append(battery).append('%') },
+            fontSize=11.sp,color=ink.copy(.62f),maxLines=1)
     }
 }
 

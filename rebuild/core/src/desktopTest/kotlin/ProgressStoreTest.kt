@@ -19,8 +19,8 @@ class ProgressStoreTest {
             val holder=ProgressHolder(repo,"desktop")
             val j=holder.open(profile,res.edition,res.units)
             assertEquals(0,j.state.pos)
-            holder.change{it.moved(120)}
-            holder.change{it.moved(240)}
+            j.change{it.moved(120)}
+            j.change{it.moved(240)}
             val again=ProgressHolder(repo,"desktop").open(profile,res.edition,res.units)
             assertEquals(240,again.state.pos)
             assertTrue(again.state.dirty)

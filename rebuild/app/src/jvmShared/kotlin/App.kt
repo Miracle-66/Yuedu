@@ -52,6 +52,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.InputStream
 import yuedu.Endpoint
+import yuedu.Journal
 import yuedu.LegacyMigration
 import yuedu.LibraryRepository
 import yuedu.MigrationPreview
@@ -62,6 +63,7 @@ import yuedu.RuleStore
 import yuedu.ShelfRow
 import yuedu.StatsRepository
 import yuedu.State
+import yuedu.Sync
 import yuedu.migrateLegacyJournal
 import yuedu.readBookMeta
 
@@ -119,7 +121,7 @@ fun App(
     dir: File,
     device: String,
     legacyDir: File? = null,
-    version: String = "0.10",
+    version: String = "0.12",
     pick: Picker,
     pickLegacy: (((File) -> Unit) -> Unit)? = null
 ) {
@@ -137,6 +139,7 @@ fun App(
     var busy by remember { mutableStateOf(false) }
     var syncError by remember { mutableStateOf<String?>(null) }
     var syncState by remember { mutableStateOf<State?>(null) }
+    var currentJournal by remember { mutableStateOf<Journal?>(null) }
     var pendingConfirm by remember { mutableStateOf<Triple<String, () -> InputStream, Pair<String, String>>?>(null) }
     var refreshing by remember { mutableStateOf(false) }
     var lanMode by remember { mutableStateOf("") }
@@ -248,6 +251,7 @@ fun App(
     fun openBook(row: ShelfRow) {
         val t0 = System.nanoTime()
         if (busy) { message="正在处理，请稍后打开";return }
+        if (refreshing) { message="正在刷新进度，请稍后再打开";return }
         if (row.path == null) { message = "缺少本机正文，请重新导入"; return }
         message = ""
         syncError = null
@@ -255,11 +259,12 @@ fun App(
             if (legacyDir != null) migrateLegacyJournal(repo, legacyDir, profile(), row.editionId)
             val snap = store.load(row.editionId)
             val key = snap.chapterKey()
-            if (repo.chapters(row.editionId, key).isEmpty()) {
+            if (!repo.chapterIndexed(row.editionId, key)) {
                 repo.rebuildChapters(row.editionId, snap)
                 println("YueduDiag chapters rebuilt edition=${row.editionId.take(12)} n=${repo.chapters(row.editionId, key).size}")
             }
             val j = holder.open(profile(), row.editionId, row.units)
+            currentJournal = j
             syncState = j.state
             current = row
             screen = "read"
@@ -269,11 +274,13 @@ fun App(
     }
 
     fun change(f: (State) -> State) {
-        runCatching { syncState = holder.change(f) }.onFailure { message = "保存失败：${it.message}" }
+        val j = currentJournal ?: return
+        runCatching { syncState = j.change(f) }.onFailure { message = "保存失败：${it.message}" }
     }
 
     fun doSync() {
         val row = current ?: return
+        if (refreshing) { message = "正在刷新进度，请稍后再同步"; return }
         if (url.isBlank()) { message = "未配置服务地址：offline 空间只保存本地"; return }
         if (token.isBlank()) { message = "请先在设置填写令牌"; return }
         busy = true; message = ""; syncError = null
@@ -333,7 +340,7 @@ fun App(
                         try {
                             val j = holder.open(profile(), row.editionId, row.units)
                             val before = j.state
-                            holder.sync(j, ep)
+                            Sync(j, ep, device).pull()
                             val after = j.state
                             if (after.conflict != null) conflicts++
                             else if (after.pos != before.pos || after.rev != before.rev) changed++
